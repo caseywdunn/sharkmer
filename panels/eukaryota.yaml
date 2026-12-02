@@ -386,7 +386,7 @@ primers:
     min_count: 2
     mismatches: 2
     trim: 15
-    citation: "27F-CM, Frank et al. 2008 https://doi.org/10.1128/AEM.02272-07. Short 1492R, Isenbarger et al. 2008 https://doi.org/10.1128/AEM.01938-07"
+    citation: "27F-CM, Frank et al. 2008 https://doi.org/10.1128/AEM.02272-07. Short 1492R, Isenbarger et al. 2008 https://doi.org/10.1128/AEM.01933-07"
 
 validation:
   samples:
