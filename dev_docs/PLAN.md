@@ -78,7 +78,9 @@ storage.
    **Gate met locally 2026-12-02.** The CLI fixture reproduced all three
    outcomes and reported the expected counts across mismatch levels. The
    100,000-read cnidaria fixture matched the selected-read digest, count
-   fingerprint, and both FASTA files from v4.0.0.
+   fingerprint, and both FASTA files from v4.0.0. On a 300,000-read fixture,
+   median PCR-stage time was 2.41 s with primer evidence and 2.49 s on the
+   preceding `dev` build.
    [#183](https://github.com/caseywdunn/sharkmer/issues/183)
 4. **Explain length failures.** Report bounded length and support summaries
    for observed out-of-range paths that reach the end primer. Report a search

@@ -789,18 +789,21 @@ struct PrimerEvidenceMatcher {
 }
 
 impl PrimerEvidenceMatcher {
-    fn admits(&self, kmer_end: u64, allowed: &[u64; 4]) -> bool {
+    fn mismatch_count(&self, kmer_end: u64, allowed: &[u64; 4]) -> u32 {
         let lo = kmer_end;
         let hi = kmer_end >> 1;
         let matching = (!hi & !lo & allowed[0])
             | (!hi & lo & allowed[1])
             | (hi & !lo & allowed[2])
             | (hi & lo & allowed[3]);
-        (self.positions & !matching).count_ones() <= self.mismatches
+        (self.positions & !matching).count_ones()
     }
 
-    fn matches(&self, key: u64, prefix_shift: usize) -> bool {
-        self.admits(key >> prefix_shift, &self.prefix) || self.admits(key, &self.reverse_suffix)
+    fn mismatch_counts(&self, key: u64, prefix_shift: usize) -> (u32, u32) {
+        (
+            self.mismatch_count(key >> prefix_shift, &self.prefix),
+            self.mismatch_count(key, &self.reverse_suffix),
+        )
     }
 }
 
@@ -923,13 +926,42 @@ fn encoded_primer_levels(
     })
 }
 
+/// Summarize all matches and use the same mismatch counts to select exact
+/// seeds. Both orientations can contribute evidence for just one canonical key.
+fn visit_initial_matches(
+    matcher: &PrimerEvidenceMatcher,
+    length: usize,
+    counts: &FilteredKmerCounts,
+    minimum: u32,
+    mut visit_seed: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<DirectionalPrimerEvidence> {
+    let k = counts.get_k();
+    let shift = 2 * (k - length);
+    let minimum = u64::from(minimum);
+    let mut evidence = DirectionalPrimerEvidence::default();
+    counts.visit_unfiltered(&mut |key, count| {
+        let (prefix, reverse_suffix) = matcher.mismatch_counts(key, shift);
+        if prefix.min(reverse_suffix) <= matcher.mismatches {
+            evidence.observe(count, minimum)?;
+        }
+        if count >= minimum {
+            if prefix == 0 {
+                visit_seed(key, count)?;
+            } else if reverse_suffix == 0 {
+                visit_seed(crate::kmer::revcomp_kmer(&key, &k), count)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(evidence)
+}
+
 fn visit_encoded_oligos(
-    seed_variants: Option<&BudgetSet<u64>>,
+    variants: &BudgetSet<u64>,
     length: usize,
     counts: &FilteredKmerCounts,
     minimum: u32,
     budget: Option<&Arc<ResourceBudget>>,
-    mut evidence: Option<(&PrimerEvidenceMatcher, &mut DirectionalPrimerEvidence)>,
     mut visit: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<()> {
     let k = counts.get_k();
@@ -938,10 +970,8 @@ fn visit_encoded_oligos(
         "Invalid encoded primer width {length} for k={k}"
     );
     let mut reverse = BudgetSet::new(budget);
-    if let Some(variants) = seed_variants {
-        for variant in variants.iter() {
-            reverse.insert(crate::kmer::revcomp_kmer(variant, &length))?;
-        }
+    for variant in variants.iter() {
+        reverse.insert(crate::kmer::revcomp_kmer(variant, &length))?;
     }
     let shift = 2 * (k - length);
     let rc_mask = (1u64 << (2 * length)) - 1;
@@ -949,16 +979,7 @@ fn visit_encoded_oligos(
     // Preserve canonical-first orientation preference and the target's own
     // count cutoff; the global filtered-view threshold must not select seeds.
     counts.visit_unfiltered(&mut |key, count| {
-        // The first scan can count evidence across all mismatch levels. Each
-        // canonical key is observed once, even when both orientations match.
-        if let Some((matcher, summary)) = evidence.as_mut()
-            && matcher.matches(key, shift)
-        {
-            summary.observe(count, minimum)?;
-        }
-        if let Some(variants) = seed_variants
-            && count >= minimum
-        {
+        if count >= minimum {
             if variants.contains(&(key >> shift)) {
                 visit(key, count)?;
             } else if reverse.contains(&(key & rc_mask)) {
@@ -1040,23 +1061,33 @@ fn discover_encoded_rounds(
         let remaining = params.max_primer_kmers - result.len();
         let mut entries = BudgetVec::new(budget);
         let mut new_count = 0u64;
-        visit_encoded_oligos(
-            (remaining > 0).then_some(variants),
-            levels.length,
-            counts,
-            params.min_count,
-            budget,
-            (mismatch_level == 0).then_some((&levels.evidence_matcher, &mut evidence)),
-            |key, count| {
-                if result.get(&key).is_none() {
-                    new_count = new_count
-                        .checked_add(1)
-                        .context("Primer candidate count overflow")?;
-                    retain_primer_candidate(&mut entries, (key, count), remaining)?;
-                }
-                Ok(())
-            },
-        )?;
+        let retain = |key, count| {
+            if remaining > 0 && result.get(&key).is_none() {
+                new_count = new_count
+                    .checked_add(1)
+                    .context("Primer candidate count overflow")?;
+                retain_primer_candidate(&mut entries, (key, count), remaining)?;
+            }
+            Ok(())
+        };
+        if mismatch_level == 0 {
+            evidence = visit_initial_matches(
+                &levels.evidence_matcher,
+                levels.length,
+                counts,
+                params.min_count,
+                retain,
+            )?;
+        } else {
+            visit_encoded_oligos(
+                variants,
+                levels.length,
+                counts,
+                params.min_count,
+                budget,
+                retain,
+            )?;
+        }
         if entries.is_empty() {
             continue;
         }
@@ -1176,8 +1207,10 @@ mod tests {
                                 variants.contains(&prefix) || variants.contains(&reverse)
                             });
                             let key = (prefix << 6) | suffix;
+                            let (fwd_count, rev_count) =
+                                actual.evidence_matcher.mismatch_counts(key, 6);
                             assert_eq!(
-                                actual.evidence_matcher.matches(key, 6),
+                                fwd_count.min(rev_count) <= mismatches as u32,
                                 expected,
                                 "{primer}/{mismatches}/{key}"
                             );
