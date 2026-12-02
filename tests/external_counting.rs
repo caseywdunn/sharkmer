@@ -1055,6 +1055,7 @@ fn run_with_file_limit(
     let inherited = (0..settings.inherited)
         .map(|_| fs::File::open("/dev/null").unwrap())
         .collect::<Vec<_>>();
+    let stderr = tempfile::NamedTempFile::new().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_sharkmer"));
     command
         .args([
@@ -1067,6 +1068,7 @@ fn run_with_file_limit(
             "--count-backend",
             settings.backend,
             "--count-fingerprint",
+            "-v",
             "--count-sort-buffer-mib",
             "1",
             "--count-table-budget-mib",
@@ -1081,7 +1083,7 @@ fn run_with_file_limit(
         .args(primers)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::from(stderr.reopen().unwrap()));
     if settings.replay {
         command.arg("--read-threading");
     }
@@ -1111,16 +1113,19 @@ fn run_with_file_limit(
         if child.try_wait().unwrap().is_some() {
             break None;
         }
-        let waiting = fs::read_to_string(proc.join("wchan")).unwrap_or_default();
-        if waiting.trim().ends_with("pipe_read") {
-            // The child is waiting for its first input. Owned replay files can
-            // already exist, along with the later publication lease. Exclude
-            // both known owners to recover the earlier startup census, without
-            // the child's transient census directory.
+        let log = fs::read_to_string(stderr.path()).unwrap();
+        if log.lines().any(|line| line.ends_with("Ingesting reads...")) {
+            // Ingestion starts after startup preflight and publication setup.
+            // Keep stdin empty while taking the census, excluding the later
+            // publication lease and any count/replay files already opened.
             let mut non_owned = 0;
             let mut output_lock_seen = false;
             for entry in fs::read_dir(proc.join("fd")).unwrap() {
-                let target = fs::read_link(entry.unwrap().path()).unwrap();
+                let target = match fs::read_link(entry.unwrap().path()) {
+                    Ok(target) => target,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => panic!("Could not inspect child descriptor: {error}"),
+                };
                 if target == output.join("external.lock") {
                     output_lock_seen = true;
                     continue;
@@ -1137,16 +1142,14 @@ fn run_with_file_limit(
         }
         if started.elapsed() > Duration::from_secs(10) {
             child.kill().unwrap();
-            let failed = child.wait_with_output().unwrap();
-            panic!(
-                "Child did not reach its input: {}",
-                String::from_utf8_lossy(&failed.stderr)
-            );
+            child.wait().unwrap();
+            panic!("Child did not begin ingestion: {log}");
         }
         std::thread::sleep(Duration::from_millis(2));
     };
     let written = child.stdin.take().unwrap().write_all(bytes);
-    let result = child.wait_with_output().unwrap();
+    let mut result = child.wait_with_output().unwrap();
+    result.stderr = fs::read(stderr.path()).unwrap();
     if result.status.success() {
         assert!(written.is_ok());
         assert!(observed.is_some());

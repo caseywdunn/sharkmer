@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fit the requested sPCR node budget to the per-target graph allowance and
   report the requested and effective limits. If a target runs out of graph
   memory, other targets continue (#186).
+- Use an explicit ingestion milestone in the Linux file-limit test so the
+  release suite can run on kernels that hide wait-channel names (#200).
 
 ## [4.0.0] - 2026-11-21
 
