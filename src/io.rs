@@ -964,9 +964,7 @@ impl FinalCounts {
 }
 
 /// Build a context-rich error message for an I/O error that occurred mid-stream
-/// during FASTQ reading. Distinguishes abrupt connection drops (the common ENA
-/// failure mode) from actual FASTQ parse issues, and suggests the cache as a
-/// workaround when streaming fails.
+/// during FASTQ reading. Provides rerun and cache guidance after a remote drop.
 pub(crate) fn stream_io_error(
     line_role: &str,
     err: &std::io::Error,
@@ -989,9 +987,8 @@ pub(crate) fn stream_io_error(
         if is_remote {
             anyhow::anyhow!(
                 "Stream from {} dropped while reading {} line of record {} (I/O error: {} — kind {:?}).\n\
-                 This is usually a transient network interruption, not a bad FASTQ file.\n\
-                 Retry the run. If it repeats, use the read cache (the default for --ena); \
-                 cached downloads are verified by SHA-256 and do not suffer mid-stream drops.",
+                 Retry the run. Completed read-cache entries can be reused on reruns. \
+                 Concurrent jobs can each use a separate --cache-dir to avoid waiting for a shared cache.",
                 source_name,
                 line_role,
                 n_reads_read + 1,

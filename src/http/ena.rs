@@ -1,12 +1,15 @@
 //! Resume ENA file reads at offsets already delivered to the gzip decoder.
 
 use anyhow::{Context, Result, ensure};
+use rand::Rng;
 use serde::Serialize;
 use std::io::{self, Read};
 use std::time::Duration;
 use ureq::{Error, ErrorKind, Response};
 
-const MAX_RETRIES: u8 = 3;
+/// Maximum retries within one window of download progress.
+pub(crate) const MAX_RETRIES: u8 = 8;
+pub(super) const RETRY_PROGRESS_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,19 +108,38 @@ fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
 struct DownloadRequest<'a> {
     agent: ureq::Agent,
     url: &'a str,
-    remaining_retries: u8,
+    retries_since_progress: u8,
+    last_retry_offset: u64,
     stats: &'a mut EnaDownloadStats,
 }
 
 impl DownloadRequest<'_> {
-    fn retry(&mut self) -> bool {
-        if self.remaining_retries == 0 {
+    fn retry(&mut self, offset: u64, cause: &dyn std::fmt::Display) -> bool {
+        if offset.saturating_sub(self.last_retry_offset) >= RETRY_PROGRESS_BYTES {
+            self.retries_since_progress = 0;
+        }
+        if self.retries_since_progress == MAX_RETRIES {
+            log::warn!(
+                "ENA retry budget exhausted for {} at compressed byte {offset} after {MAX_RETRIES} retries without sustained progress: {cause}",
+                self.url
+            );
             return false;
         }
-        let delay = 250_u64 << (MAX_RETRIES - self.remaining_retries);
-        self.remaining_retries -= 1;
+        let ceiling_ms = (2_000_u64 << self.retries_since_progress).min(30_000);
+        let delay =
+            Duration::from_millis(rand::thread_rng().gen_range(ceiling_ms / 2..=ceiling_ms));
+        self.retries_since_progress += 1;
+        self.last_retry_offset = offset;
         self.stats.retries += 1;
-        std::thread::sleep(Duration::from_millis(delay));
+        log::warn!(
+            "Retrying ENA download {} at compressed byte {offset} ({}/{MAX_RETRIES}, delay {:.3}s): {cause}",
+            self.url,
+            self.retries_since_progress,
+            delay.as_secs_f64()
+        );
+        // Local HTTP fixtures check retry behavior without waiting for backoff.
+        #[cfg(not(test))]
+        std::thread::sleep(delay);
         true
     }
 
@@ -126,6 +148,7 @@ impl DownloadRequest<'_> {
         range: Option<(&Entity, u64)>,
         verify: impl Fn(&Response) -> Result<()>,
     ) -> Result<Response> {
+        let offset = range.map_or(0, |(_, offset)| offset);
         loop {
             let mut request = self.agent.get(self.url).set("Accept-Encoding", "identity");
             if let Some((entity, offset)) = range {
@@ -138,14 +161,14 @@ impl DownloadRequest<'_> {
                 // A backend with a shorter copy can reject an otherwise
                 // valid range. Keep the original identity and offset.
                 Err(Error::Status(416, response)) if range.is_some() => response,
-                Err(error) if retryable_request(&error) && self.retry() => continue,
+                Err(error) if retryable_request(&error) && self.retry(offset, &error) => continue,
                 Err(error) => return Err(error.into()),
             };
             match verify(&response) {
                 Ok(()) => return Ok(response),
                 Err(error) => {
                     drop(response);
-                    if !self.retry() {
+                    if !self.retry(offset, &error) {
                         return Err(error);
                     }
                 }
@@ -196,7 +219,8 @@ impl<'a> EnaDownload<'a> {
                 .timeout_read(Duration::from_secs(60))
                 .build(),
             url,
-            remaining_retries: MAX_RETRIES,
+            retries_since_progress: 0,
+            last_retry_offset: 0,
             stats,
         };
         let response = request.send(None, |response| {
@@ -261,10 +285,18 @@ impl Read for EnaDownload<'_> {
                 }
                 Err(error) => error,
             };
+            if !retryable_read(&error) {
+                return Err(error);
+            }
             let Some(entity) = &self.entity else {
+                log::warn!(
+                    "Cannot safely resume ENA download {} at compressed byte {} without a verifiable file identity: {error}",
+                    self.request.url,
+                    self.offset
+                );
                 return Err(error);
             };
-            if !retryable_read(&error) || !self.request.retry() {
+            if !self.request.retry(self.offset, &error) {
                 return Err(error);
             }
             let response = self

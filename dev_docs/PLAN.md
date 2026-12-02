@@ -135,6 +135,12 @@ storage.
    **Gate met locally 2026-12-02.** The direct and cached fixtures preserved
    selected reads, counts, and products after rejected responses. Exhaustion
    preserved the previous verified cache and delivered no rejected bytes.
+   The concurrent retest reported three mid-stream drops. Renew the eight-retry
+   budget after 4 MiB of compressed progress since the last retry, with jittered
+   backoff capped at 30 seconds. Log retry causes, exhaustion, and files that
+   cannot be safely resumed. Gate — a progressing stream recovers after using
+   more than one retry window. Repeated drops with limited progress stop within
+   one window. [Concurrent retest](https://github.com/caseywdunn/sharkmer/issues/198#issuecomment-7358032238)
 7. **Default to compact stats.** Land the new summaries first, then add
    `--stats compact` and `--stats full`. Both keep run and target summaries,
    provenance, product IDs and lengths, warning evidence, and the fields used

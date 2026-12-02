@@ -1,3 +1,4 @@
+use super::ena::RETRY_PROGRESS_BYTES;
 use super::*;
 use crate::kmer::budget::{MEMORY_CLASSES, ResourceBudget, ResourceLimits};
 use std::io::{self, BufRead, Write};
@@ -164,7 +165,7 @@ fn ena_resume_never_reads_bad_responses_after_exhausting_retries() {
             _ => resumed.status = 416,
         }
         let mut responses = vec![TestResponse::ena_file(bytes, offset)];
-        responses.extend(std::iter::repeat_n(resumed, 3));
+        responses.extend(std::iter::repeat_n(resumed, usize::from(MAX_RETRIES)));
         let (url, server) = serve_test_responses(responses);
         let mut stats = EnaDownloadStats::default();
         let mut output = Vec::new();
@@ -175,7 +176,7 @@ fn ena_resume_never_reads_bad_responses_after_exhausting_retries() {
         assert_eq!(output, &bytes[..offset]);
         assert_eq!(
             serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
-            Some(3)
+            Some(u64::from(MAX_RETRIES))
         );
         server.join().unwrap();
     }
@@ -184,7 +185,7 @@ fn ena_resume_never_reads_bad_responses_after_exhausting_retries() {
 #[test]
 fn ena_initial_length_mismatch_exhausts_retries_before_delivering_bytes() {
     let short = TestResponse::ena_file(b"short copy", 10);
-    let (url, server) = serve_test_responses(vec![short; 4]);
+    let (url, server) = serve_test_responses(vec![short; usize::from(MAX_RETRIES) + 1]);
     let mut stats = EnaDownloadStats::default();
     let error = EnaDownload::open(&url, Some(50), &mut stats).err().unwrap();
     assert!(
@@ -193,8 +194,70 @@ fn ena_initial_length_mismatch_exhausts_retries_before_delivering_bytes() {
             .contains("expected 50 bytes from fastq_bytes")
     );
     let stats = serde_yaml_ng::to_value(&stats).unwrap();
-    assert_eq!(stats["retries"].as_u64(), Some(3));
+    assert_eq!(stats["retries"].as_u64(), Some(u64::from(MAX_RETRIES)));
     assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(0));
+    server.join().unwrap();
+}
+
+#[test]
+fn ena_renews_retry_budget_after_sustained_progress() {
+    let initial_offset = 6;
+    let progress = RETRY_PROGRESS_BYTES as usize;
+    let resumed_offset = initial_offset + progress;
+    let bytes: Vec<_> = (0..resumed_offset + 37).map(|i| (i % 251) as u8).collect();
+    let mut responses = vec![TestResponse::ena_file(&bytes, initial_offset)];
+    let refusal = TestResponse {
+        status: 503,
+        headers: String::new(),
+        declared_length: 0,
+        body: Vec::new(),
+        expected_resume: Some(initial_offset),
+    };
+    responses.extend(std::iter::repeat_n(refusal, usize::from(MAX_RETRIES - 1)));
+    let mut partial = TestResponse::ena_resume(&bytes, initial_offset);
+    partial.body.truncate(progress);
+    responses.push(partial);
+    responses.push(TestResponse::ena_resume(&bytes, resumed_offset));
+
+    let (url, server) = serve_test_responses(responses);
+    let mut stats = EnaDownloadStats::default();
+    let mut downloaded = Vec::new();
+    EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats)
+        .unwrap()
+        .read_to_end(&mut downloaded)
+        .unwrap();
+    assert_eq!(downloaded, bytes);
+    assert_eq!(
+        serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+        Some(u64::from(MAX_RETRIES) + 1)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn ena_small_progress_between_drops_still_exhausts_retry_budget() {
+    let bytes = b"repeatedly interrupted body";
+    let mut responses = vec![TestResponse::ena_file(bytes, 1)];
+    for offset in 1..=usize::from(MAX_RETRIES) {
+        let mut partial = TestResponse::ena_resume(bytes, offset);
+        partial.body.truncate(1);
+        responses.push(partial);
+    }
+
+    let (url, server) = serve_test_responses(responses);
+    let mut stats = EnaDownloadStats::default();
+    let mut downloaded = Vec::new();
+    assert!(
+        EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats)
+            .unwrap()
+            .read_to_end(&mut downloaded)
+            .is_err()
+    );
+    assert_eq!(downloaded, bytes[..usize::from(MAX_RETRIES) + 1]);
+    assert_eq!(
+        serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+        Some(u64::from(MAX_RETRIES))
+    );
     server.join().unwrap();
 }
 
