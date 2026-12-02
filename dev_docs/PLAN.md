@@ -184,13 +184,24 @@ storage.
 - Review the warning-retention comparison and representative panel evidence.
   The wider nine-panel and low-coverage policy work follows under #129 and the
   later recovery plan below. **Status:** warning comparison reviewed in
-  [#182](https://github.com/caseywdunn/sharkmer/issues/182). Panel review is
-  pending in [#197](https://github.com/caseywdunn/sharkmer/pull/197).
+  [#182](https://github.com/caseywdunn/sharkmer/issues/182). The held-out
+  comparison supports experimental screening. The panel notes and PCR guide
+  explain the reference match required to interpret ATP8 after the honey bee
+  case. [Panel comparison](https://github.com/caseywdunn/sharkmer/pull/197) ·
+  [ATP8 test](https://github.com/caseywdunn/sharkmer/issues/187#issuecomment-7354780890)
 - Document compact stats as the default, how to request full diagnostics, and
   which warning outputs and reported limits can change. Obtain user approval
   to release. **Status:** the interface changes are documented in the
   [changelog](../CHANGELOG.md) and [annotation conventions](SEQUENCE_ANNOTATIONS.md).
   Release approval is pending.
+
+## Later — Archive-scale follow-ups
+
+- [ ] [#199](https://github.com/caseywdunn/sharkmer/issues/199) — Evaluate how
+  to reduce off-target warning-only products while preserving reference-backed
+  recoveries from the frozen #182 comparison.
+- [ ] [#201](https://github.com/caseywdunn/sharkmer/issues/201) — Parse flowcell
+  and lane from MGI/DNBSEQ read names for provenance.
 
 ## Later — Read evidence and low-coverage nuclear recovery
 
