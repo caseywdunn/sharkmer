@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report the lengths and k-mer support of observed out-of-range paths in
   `stats.yaml`, along with length and work limits reached by the search (#184).
 
+### Changed
+
+- Emit up to eight distinct warning sequences per target alongside standard
+  products. Rank candidates by k-mer support and report how many the cap
+  withheld in `stats.yaml` (#182).
+
 ### Fixed
 
 - Fit the requested sPCR node budget to the per-target graph allowance and
