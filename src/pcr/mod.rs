@@ -577,6 +577,7 @@ impl TryClone for PcrThresholdDiagnostic {
             path_quota_reached: TryClone::try_clone(&self.path_quota_reached)?,
             end_below_min_length: TryClone::try_clone(&self.end_below_min_length)?,
             max_length_reached: TryClone::try_clone(&self.max_length_reached)?,
+            length_diagnostics: self.length_diagnostics,
             completed_candidate_paths: TryClone::try_clone(&self.completed_candidate_paths)?,
             eligible_candidate_paths: TryClone::try_clone(&self.eligible_candidate_paths)?,
             withheld_candidate_paths: TryClone::try_clone(&self.withheld_candidate_paths)?,
@@ -654,6 +655,8 @@ pub struct PcrThresholdDiagnostic {
     pub path_quota_reached: bool,
     pub end_below_min_length: bool,
     pub max_length_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_diagnostics: Option<paths::LengthDiagnostics>,
     pub completed_candidate_paths: usize,
     pub eligible_candidate_paths: usize,
     pub withheld_candidate_paths: usize,
@@ -1094,6 +1097,10 @@ fn evaluate_threshold_graph(
         path_quota_reached: path_search.path_limit_reached,
         end_below_min_length: path_search.end_below_min_length,
         max_length_reached: path_search.max_length_reached,
+        length_diagnostics: path_search
+            .length_diagnostics
+            .observed()
+            .then_some(path_search.length_diagnostics),
         completed_candidate_paths: path_search.completed_candidate_path_count,
         eligible_candidate_paths: path_search.eligible_candidate_path_count,
         withheld_candidate_paths: path_search.withheld_candidate_path_count,
@@ -1118,10 +1125,21 @@ fn evaluate_threshold_graph(
                 "DFS state limit reached before a valid amplicon was found"
             } else if path_search.path_limit_reached {
                 "path limit reached before a valid amplicon was found"
-            } else if path_search.end_below_min_length || path_search.max_length_reached {
-                "connectivity found but no path satisfied the requested length range"
             } else {
-                "connectivity found but no start-to-end path remained after pruning"
+                match (
+                    path_search.length_diagnostics.below_min_length.is_some(),
+                    path_search.length_diagnostics.above_max_length.is_some(),
+                ) {
+                    (true, true) => "completed paths fell outside the requested length range",
+                    (true, false) => "completed paths were shorter than min-length",
+                    (false, true) => "completed paths were longer than max-length",
+                    (false, false) if path_search.max_length_reached => {
+                        "search reached max-length before an end primer was found"
+                    }
+                    (false, false) => {
+                        "connectivity found but no start-to-end path remained after pruning"
+                    }
+                }
             };
         diagnostic.failure_reason = Some(BudgetString::from_str(
             failure_reason,

@@ -140,6 +140,15 @@ The summary is omitted when primer evidence is unavailable. Use it to tell
 whether Sharkmer found no matching k-mers, found matches only below the
 cutoff, or found supported primer matches without a connecting path.
 
+Threshold `length_diagnostics` report observed paths that reached an end
+primer below `min_length` or above `max_length`. Each summary gives the
+observed count, the shortest and longest paths, and their minimum edge
+k-mer counts. A separate count reports paths that reached `max_length`
+without reaching an end primer. When that occurs and no in-range path was
+observed, a diagnostic search can look up to 256 bases farther, using up to
+8,192 traversal states or the configured DFS limit if lower. Search limits
+are reported in `long_path_search`. Out-of-range paths appear only in stats.
+
 Each FASTA header names the `sample` and `target`, gives a `sequence_index`,
 and reports the emitted base count as `sequence_length`. The target can be a
 spacer or a region spanning genes. The index numbers sequences within the
