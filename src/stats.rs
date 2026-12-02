@@ -66,6 +66,8 @@ pub(crate) struct PcrGeneResult {
     pub(crate) output_file: Option<BudgetString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) failure_reason: Option<BudgetString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) primer_kmer_evidence: Option<pcr::PrimerEvidence>,
     #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) threshold_diagnostics: BudgetVec<pcr::PcrThresholdDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +317,7 @@ pub(crate) fn run_pcr(
             records,
             mut sequence_annotations,
             failure_reason,
+            primer_kmer_evidence,
             threshold_diagnostics,
             uncertain_products,
         } = outcome;
@@ -437,6 +440,7 @@ pub(crate) fn run_pcr(
             sequence_annotations,
             output_file,
             failure_reason,
+            primer_kmer_evidence,
             threshold_diagnostics,
             uncertain_products,
         })?;
@@ -727,6 +731,10 @@ mod tests {
         let value: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&writer.data).unwrap();
         assert_eq!(value[0]["gene_name"].as_str(), Some("repeat"));
         assert_eq!(value[1]["product_lengths"][0].as_u64(), Some(160));
+        assert_eq!(
+            value[1]["primer_kmer_evidence"]["forward"]["kmers_at_or_above_min_count"].as_u64(),
+            Some(1)
+        );
         assert_eq!(
             value[2]["failure_reason"].as_str(),
             Some("forward and reverse primers not found")

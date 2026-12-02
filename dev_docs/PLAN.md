@@ -67,12 +67,20 @@ storage.
    synthetic Illumina names and 4.5% faster for synthetic stripped names,
    with variable trial times. A 100,000-read replay also preserved the
    selected-read digest for an input containing a non-UTF-8 header.
-   [#181](https://github.com/caseywdunn/sharkmer/issues/181)
+   Linux and macOS CI passed before merging into `dev`.
+   [#181](https://github.com/caseywdunn/sharkmer/issues/181) ·
+   [PR #190](https://github.com/caseywdunn/sharkmer/pull/190)
 3. **Report primer k-mer evidence.** Reuse primer discovery to summarize
    distinct matching k-mers, their summed and maximum counts, and the number
    passing the minimum count, per primer and direction. State the scope of
    any capped discovery. Gate — exact fixture counts distinguish no match,
    below-threshold matches, and adequate matches without a connecting path.
+   **Gate met locally 2026-12-02.** The CLI fixture reproduced all three
+   outcomes and reported the expected counts across mismatch levels. The
+   100,000-read cnidaria fixture matched the selected-read digest, count
+   fingerprint, and both FASTA files from v4.0.0. On a 300,000-read fixture,
+   median PCR-stage time was 2.41 s with primer evidence and 2.49 s on the
+   preceding `dev` build.
    [#183](https://github.com/caseywdunn/sharkmer/issues/183)
 4. **Explain length failures.** Report bounded length and support summaries
    for observed out-of-range paths that reach the end primer. Report a search

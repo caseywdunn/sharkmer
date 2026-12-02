@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Summarize instrument, run, flowcell, lane, and index from recognized FASTQ
   read names in `stats.yaml`. Use `--no-read-provenance` to skip collection
   (#181).
+- Report per-primer k-mer evidence in `stats.yaml` to distinguish missing
+  matches, matches below the count cutoff, and supported primer matches
+  without a connecting path (#183).
 
 ### Fixed
 
