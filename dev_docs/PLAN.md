@@ -125,7 +125,9 @@ storage.
    **Gate met locally 2026-12-02.** Resume tests preserved exact reads, counts,
    and the fixture product in both streaming and cached runs. Invalid range
    and identity responses stopped the read, and exhausted retries preserved
-   a previous verified cache entry. The full release checks passed.
+   a previous verified cache entry. The full release checks passed with both
+   exact count backends, including after integrating compact stats. A live
+   ENA smoke run selected 1,000 reads over HTTPS.
    [#188](https://github.com/caseywdunn/sharkmer/issues/188)
 7. **Default to compact stats.** Land the new summaries first, then add
    `--stats compact` and `--stats full`. Both keep run and target summaries,
