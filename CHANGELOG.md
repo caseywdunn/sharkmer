@@ -35,9 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use HTTPS for scheme-less ENA file links and retry transient FASTQ download
   failures. Resume when the server verifies the file and byte range, and
   report retries and bytes read in `stats.yaml` (#188).
-- Retry ENA downloads when a mirror returns a shorter file or rejects a
-  valid resume request. Compare initial file lengths with ENA metadata
-  when available (#198).
+- Retry ENA downloads when a mirror returns a shorter file, rejects a valid
+  resume request, or responds with HTTP 403. Compare initial file lengths
+  with ENA metadata when available (#198).
 - Fit the requested sPCR node budget to the per-target graph allowance and
   report the requested and effective limits. If a target runs out of graph
   memory, other targets continue (#186).

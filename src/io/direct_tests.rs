@@ -134,6 +134,15 @@ fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cach
     short_copy.headers = short_copy.headers.replace("ena-fixture", "short-copy");
     let mut rejected_resume = short_copy.clone();
     rejected_resume.expected_resume = Some(offset);
+    let denial = b"Temporary refusal";
+    let refused_initial = TestResponse {
+        status: 403,
+        ..TestResponse::ena_file(denial, denial.len())
+    };
+    let refused_resume = TestResponse {
+        expected_resume: Some(offset),
+        ..refused_initial.clone()
+    };
     let (url, server) = serve_test_responses(vec![
         TestResponse::ena_file(&bytes, bytes.len()),
         TestResponse::ena_file(&bytes, offset),
@@ -142,6 +151,10 @@ fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cach
         short_copy,
         TestResponse::ena_file(&bytes, offset),
         rejected_resume,
+        TestResponse::ena_resume(&bytes, offset),
+        refused_initial,
+        TestResponse::ena_file(&bytes, offset),
+        refused_resume,
         TestResponse::ena_resume(&bytes, offset),
     ]);
     let temp = directory.path().to_str().unwrap();
@@ -164,6 +177,7 @@ fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cach
         (None, Some(2)),
         (Some(&cache), Some(3)),
         (Some(&cache), None),
+        (None, Some(3)),
     ] {
         let prepared = prepare_ingestion(&args).unwrap();
         let metadata = ena::parse(

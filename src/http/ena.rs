@@ -156,7 +156,8 @@ impl DownloadRequest<'_> {
 
 fn retryable_request(error: &Error) -> bool {
     match error {
-        Error::Status(status, _) => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+        // ENA mirrors can return 403 transiently under concurrent load.
+        Error::Status(status, _) => matches!(status, 403 | 408 | 429 | 500 | 502 | 503 | 504),
         Error::Transport(transport) => matches!(
             transport.kind(),
             ErrorKind::ConnectionFailed | ErrorKind::Dns | ErrorKind::Io
