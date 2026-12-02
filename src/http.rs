@@ -8,6 +8,8 @@ use std::io::Read;
 use std::time::Duration;
 
 mod ena;
+#[cfg(test)]
+pub(crate) use ena::MAX_RETRIES;
 pub(crate) use ena::{EnaDownload, EnaDownloadStats};
 
 /// Preserve the default client's redirects and automatic content decoding.

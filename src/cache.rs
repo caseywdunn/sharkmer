@@ -633,6 +633,7 @@ mod tests {
 
     #[test]
     fn exhausted_ena_retries_preserve_the_previous_verified_cache_entry() {
+        use crate::http::MAX_RETRIES;
         use crate::http::tests::{TestResponse, serve_test_responses};
 
         let directory = tempfile::tempdir().unwrap();
@@ -645,7 +646,7 @@ mod tests {
             TestResponse::ena_file(&bytes, bytes.len()),
             TestResponse::ena_file(&bytes, offset),
         ];
-        for _ in 0..3 {
+        for _ in 0..MAX_RETRIES {
             let error_body = b"@unavailable\nTTTT\n+\nIIII\n".to_vec();
             responses.push(TestResponse {
                 status: 503,
@@ -666,7 +667,7 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("Failed to resume ENA file"));
         let stats = serde_yaml_ng::to_value(&stats).unwrap();
-        assert_eq!(stats["retries"].as_u64(), Some(3));
+        assert_eq!(stats["retries"].as_u64(), Some(u64::from(MAX_RETRIES)));
         assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(offset as u64));
         server.join().unwrap();
         assert_eq!(cache.lookup(&url, 0).unwrap().as_ref(), Some(&path));

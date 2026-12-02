@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry ENA downloads when a mirror returns a shorter file, rejects a valid
   resume request, or responds with HTTP 403. Compare initial file lengths
   with ENA metadata when available (#198).
+- Renew ENA's eight-retry budget after 4 MiB of compressed progress. Cap
+  jittered retry delays at 30 seconds and log the cause of each retry (#198).
 - Fit the requested sPCR node budget to the per-target graph allowance and
   report the requested and effective limits. If a target runs out of graph
   memory, other targets continue (#186).
