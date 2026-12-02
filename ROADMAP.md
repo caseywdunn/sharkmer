@@ -42,7 +42,15 @@ Retain incremental k-mer counting as an isolated legacy analysis path through
 v4.x, including explicit `--chunks` use and histogram compatibility. Full
 removal would require a separate decision and migration plan.
 
-## v4.1 — Low-coverage nuclear recovery
+## v4.1 — Archive-scale sPCR
+
+Keep targets running within the configured memory budget, make ENA input
+recoverable from transient failures, and report concise provenance and
+assembly diagnostics. Reduce warning output with measured retention limits
+and validate a broad eukaryote screening panel. The [active plan](dev_docs/PLAN.md)
+tracks issues #181–#188 and their release gates.
+
+## Later — Low-coverage nuclear recovery
 
 Improve primer discovery and bounded target graphs; compact nonbranching paths
 where measurements justify it. Stream evidence against batches of target
@@ -51,7 +59,7 @@ read-supported pruning (#99). Add evidence-based singleton rescue and explicit
 partial/ambiguous outcomes. Evaluate local multi-k reconstruction as an
 experiment after the single-k baseline is sound.
 
-## v4.2 — Metagenomic diversity
+## Later — Metagenomic diversity
 
 Preserve rare templates through seed, threshold, and path search; use exact
 deduplication by default in an explicit diversity mode. Report supported
@@ -93,6 +101,6 @@ assembly:
 - The targeting mode (paired-primer, single-oligo, restriction site, UCE probe)
   should be a parameter of the panel/primer YAML format introduced in v2.0,
   not a separate code path — the seeded assembly engine is shared
-- v3.0 graph traversal improvements and v4.2 supported multi-product recovery are
+- v3.0 graph traversal improvements and planned multi-product recovery are
   prerequisites — single-primer extension and UCE enrichment both produce
   variable-length products that need robust graph handling

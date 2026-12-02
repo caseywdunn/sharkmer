@@ -307,6 +307,14 @@ sharkmer --node-budget-global 750000 ...
 sharkmer --node-budget-global 50000 ...
 ```
 
+Sharkmer sets aside a shared graph allowance within `--memory-budget`. Each
+target normally gets up to one quarter of that allowance. Sharkmer reduces the node
+budget when its graph estimate exceeds the per-target allowance and records
+both values in `assembly_node_budget` in `stats.yaml`. If a target still runs
+out of graph memory, that target reports a failure while the other targets
+continue. Thresholds that hit the node budget report how many nodes each
+primer's expansion discovered.
+
 If you find that runs are slow but not producing products, lowering the budget will make them fail faster. If runs succeed for some genes but miss others that you expect to be present, raising the budget (and possibly increasing `--max-reads`) is worth trying.
 
 ### Primer expansion limits

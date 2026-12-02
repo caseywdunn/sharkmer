@@ -1550,6 +1550,77 @@ fn long_graph_input() -> (Vec<u8>, Vec<String>) {
 }
 
 #[test]
+fn a_memory_limited_normal_run_reports_the_node_cap_and_keeps_other_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("output");
+    let input_path = directory.path().join("reads.fastq");
+    let (mut bytes, mut primers) = input();
+    let (long_bytes, long_primers) = long_graph_input();
+    bytes.extend(long_bytes);
+    primers.extend(long_primers);
+    fs::write(&input_path, bytes).unwrap();
+
+    let command = |nodes| {
+        Command::new(env!("CARGO_BIN_EXE_sharkmer"))
+            .args([
+                "-k",
+                "19",
+                "-s",
+                "external",
+                "--threads",
+                "2",
+                "--graph-buffer-budget-mib",
+                "1",
+                "--graph-buffer-target-mib",
+                "1",
+                "--node-budget-global",
+                nodes,
+                "--temp-dir",
+            ])
+            .arg(directory.path())
+            .arg("-o")
+            .arg(&output)
+            .args(&primers)
+            .arg(&input_path)
+            .output()
+            .unwrap()
+    };
+    let invalid = command("0");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Node budget must be positive"));
+    assert!(!output.exists());
+
+    let completed = command("1000000");
+    let stderr = String::from_utf8_lossy(&completed.stderr);
+    assert!(completed.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Per-target node budget reduced"),
+        "{stderr}"
+    );
+    let (records, stats) = result(&output);
+    assert!(records.contains_key("external_clean.fasta"));
+    assert!(!records.contains_key("external_long.fasta"));
+    let budget = &stats["assembly_node_budget"];
+    assert_eq!(budget["requested"].as_u64(), Some(1_000_000));
+    assert!((1..1_000_000).contains(&budget["effective"].as_u64().unwrap()));
+    let long = stats["pcr_results"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|target| target["gene_name"].as_str() == Some("long"))
+        .unwrap();
+    assert_eq!(long["status"].as_str(), Some("fail"));
+    assert_eq!(
+        long["failure_reason"].as_str(),
+        Some("node budget exceeded")
+    );
+    let extension = &long["threshold_diagnostics"][0]["node_budget_extension"];
+    assert!(extension["forward_nodes_discovered"].as_u64().unwrap() > 0);
+    assert!(extension["reverse_nodes_discovered"].as_u64().unwrap() > 0);
+    assert_eq!(stats["run_status"].as_str(), Some("complete"));
+}
+
+#[test]
 fn a_graph_budget_failure_preserves_the_previous_completed_generation() {
     let directory = tempfile::tempdir().unwrap();
     let temporary = directory.path().join("temporary");
