@@ -1,6 +1,6 @@
 name: eukaryota
 schema_version: "2"
-panel_version: 0.3.0
+panel_version: 0.3.1
 description: "Nuclear and organellar markers for screening eukaryotic genome-skimming and whole-genome reads."
 clade: "Eukaryota"
 taxon_id: 2759
@@ -15,6 +15,9 @@ maintainers:
     orcid: "https://orcid.org/0000-0003-0628-5150"
 
 changelog:
+  - panel_version: 0.3.1
+    date: 2026-12-02
+    changes: "Clarify how to interpret ATP8 after an unflagged off-target product in a honey bee run."
   - panel_version: 0.3.0
     date: 2026-12-02
     changes: "First built-in version, based on the skimaudit v0.3 audit panel."
@@ -355,7 +358,12 @@ primers:
     mismatches: 2
     trim: 15
     citation: "Walker et al. 2005 https://doi.org/10.1016/j.ab.2004.09.036 (mtDNA target of the triplex human quantitation assay; sequences as given in US patent 7405044 and in NIST SP 260-189 Table 2, assay mtBatz, https://doi.org/10.6028/NIST.SP.260-189)"
-    notes: "Mitochondrial sentinel targeting human MT-ATP8. Confirm the product against a reference. A low-count rodent product occurred among the historical controls. Failure to recover this marker is inconclusive."
+    notes: >-
+      Mitochondrial sentinel targeting human MT-ATP8. Interpret a product as
+      human evidence only if it matches a reference that distinguishes Homo at
+      high identity over nearly the full emitted sequence. Off-target products
+      can lack assembly warnings, including in honey bee run SRR9108936.
+      A missing product leaves the question of human DNA open.
 
   # Prokaryote 16S rRNA: detects runs dominated by bacteria or archaea. 515F-Y/926R also
   # amplifies 18S, and both pairs amplify plastid and mitochondrial 16S; the SILVA

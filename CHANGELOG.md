@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Emit up to eight distinct warning sequences per target alongside standard
   products. Rank candidates by k-mer support and report how many the cap
   withheld in `stats.yaml` (#182).
+- Clarify how to confirm `humanmt-ATP8` products against taxonomic references
+  in the experimental `eukaryota` panel (#187).
 
 ### Fixed
 

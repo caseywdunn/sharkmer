@@ -98,10 +98,12 @@ organism. The 18S V9 pair can also recover bacterial or archaeal rRNA. The
 prokaryotic 16S targets can recover organellar 16S or eukaryotic rRNA, so
 classify their sequences before interpreting microbial signal.
 
-Alu products can indicate primate DNA. Human identification requires a
-sequence match to a suitably discriminating reference, such as the human
-mitochondrial ATP8 target. A low-count rodent product occurred in the audit
-controls for ATP8, and failure to recover a sentinel is inconclusive.
+Alu products can indicate primate DNA. For `humanmt-ATP8`, interpret a product
+as human evidence only if it matches a reference that distinguishes *Homo*
+at high identity over nearly the full emitted sequence. Off-target ATP8
+products can lack assembly warnings, as observed in a honey bee run. A missing
+sentinel leaves the question of human DNA open.
+[Honey bee test](https://github.com/caseywdunn/sharkmer/issues/187#issuecomment-7354780890)
 
 ## Panel file format
 
