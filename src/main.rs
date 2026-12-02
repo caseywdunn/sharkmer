@@ -280,7 +280,7 @@ fn main() -> Result<()> {
                     None
                 }
                 _ => Some(io::ThreadingInput::Memory(io::reread_sequences(
-                    &read_plan,
+                    &mut read_plan,
                     show_progress,
                 )?)),
             }
@@ -416,6 +416,10 @@ fn main() -> Result<()> {
         product_output_layout: "combined_warnings",
         input_source,
         read_provenance: state.read_provenance,
+        ena_download: read_plan
+            .ena_download
+            .performed()
+            .then_some(read_plan.ena_download),
         kmer_length: args.k,
         chunks: args.chunks,
         n_reads_read: state.n_reads_read,
