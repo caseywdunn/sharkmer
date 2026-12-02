@@ -2,8 +2,10 @@
 
 **Active version: 4.1.0-dev. Released baseline: [v4.0.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.0.0).**
 
-Start v4.1 with independent held-out registration and the nine-panel
-biological evaluation under [#129](https://github.com/caseywdunn/sharkmer/issues/129).
+**v4.1 goal:** make archive-scale sPCR runs easier to complete, diagnose,
+and review. **Status:** planned. Start with the node-budget failure in
+[#186](https://github.com/caseywdunn/sharkmer/issues/186).
+
 Use the [v4.0 release plan](https://github.com/caseywdunn/sharkmer/blob/v4.0.0/dev_docs/PLAN.md)
 and [final comparison](https://github.com/caseywdunn/sharkmer-benchmarks/tree/main/benchmarks/benchmark_results/v4-final-integration-20261117)
 for the shipped counting and resource gates, historical checkpoints, and
@@ -15,9 +17,6 @@ through v4.x. Preserve the standard sPCR baseline as new read-evidence
 policies are evaluated. Use the [resource contracts](COUNT_STORE_CONTRACTS.md)
 and [sequence annotation conventions](SEQUENCE_ANNOTATIONS.md) for those changes.
 
-The v4.0.0 source asset provides a checksum-pinned URL for Bioconda.
-Protect existing package source pins before the history cutover below.
-
 ## Repository size and benchmark storage
 
 The [public companion repository](https://github.com/caseywdunn/sharkmer-benchmarks)
@@ -28,34 +27,115 @@ covering both historical results directories. The downloaded archives matched
 their checksums. The original Git bundle and unpublished result files are
 backed up separately in the development workspace.
 
-The cleanup keeps the benchmark tools in production and gives their unit tests
-a small synthetic fixture. Removing the committed results reduces the tracked
-checkout from 252 MiB to about 21 MiB. The 32-ref rehearsal removed
-`benchmarks/benchmark_results/` and its earlier name, `benchmarks/results/`.
-Every other file matched at each branch and tag tip. The Git pack fell from
-187 MiB to 32.8 MiB. This measures branch and tag history in the rehearsal.
+**History cutover completed 2026-12-02.** A fresh GitHub clone verified all 34
+refs and a 33.21 MiB Git pack. The rewrite removed both historical benchmark
+result paths and preserved every other file at each ref tip. Use a fresh clone
+for new work and transfer unpublished commits from older clones as needed.
+The companion holds the original sources for all eight tags. Bioconda 4.0.0
+build 1 uses the verified checksum-pinned release asset. The pre-rewrite Git
+bundle provides a rollback point. [Original source archives](https://github.com/caseywdunn/sharkmer-benchmarks/releases/tag/original-sources-2026-11) · [Bioconda recipe](https://github.com/bioconda/bioconda-recipes/pull/72053)
 
-The companion holds [the original source tarballs](https://github.com/caseywdunn/sharkmer-benchmarks/releases/tag/original-sources-2026-11)
-for all seven pre-v4 release tags. Before applying the rewrite on GitHub,
-protect package source URLs. Bioconda
-3.2.1 shipped via [PR #71402](https://github.com/bioconda/bioconda-recipes/pull/71402).
-It pins the v3.2.1 generated tarball at SHA-256
-`e8031a7b346303f05e553886d473781b01a1a9c0dda0752d5b4573af6ad6061c`.
-The current recipe needs to point to a stable copy of those exact bytes
-before the v3.2.1 tag can move. Open PR #71407 is a separate recipe update.
-Review affected release tags, downstream pins and the ref map together before
-cutover. Developers will need to re-clone or transplant their work onto the
-rewritten history. The original Git bundle provides a rollback point.
+## v4.1 — Archive-scale sPCR
 
-**History cutover gate: not met.** The rehearsal and archive checks are
-complete. The published tags and live package source pin still need the
-compatibility step before a coordinated remote rewrite.
+### Implementation order
 
-## v4.1 — Read evidence and low-coverage nuclear recovery
+Freeze small v4.0.0 fixtures for the reported failures and select baseline
+runs from skimaudit before tuning warning
+retention or the panel. Keep benchmark output in the companion or external
+storage.
+
+1. **Make the node budget fit the memory budget.** Use the existing graph
+   reservation estimate to cap effective node limits before counting, and
+   report requested and effective limits. Document the current memory split
+   and keep bounded seed-expansion summaries where the traversal measures them.
+   Gate — reproduce the reported configuration and show that small targets
+   finish while a capped target reports node-budget exhaustion. Reject an
+   unusable run configuration before counting. **Gate met locally 2026-12-02.**
+   The packaged v4.0.0 reproduction aborted at 8 GiB, and the fixed run
+   completed with a 475,848-node cap. The mixed-target regression and full
+   release checks passed. CI is the integration gate.
+   [#186](https://github.com/caseywdunn/sharkmer/issues/186)
+2. **Record sequencing provenance during ingestion.** Fill `read_provenance`
+   from original Illumina names. Check the first header per input to skip
+   stripped names cheaply. Bound the header example and the number of groups
+   by instrument, run, flowcell, lane, and index. Report unrecognized inputs,
+   unparsed reads, and overflow totals. Gate — old and modern names, stripped
+   headers, mixed groups, and non-UTF-8 fixtures preserve selected reads,
+   counts, and products. Measure the cost on one recognized and one stripped
+   input.
+   [#181](https://github.com/caseywdunn/sharkmer/issues/181)
+3. **Report primer k-mer evidence.** Reuse primer discovery to summarize
+   distinct matching k-mers, their summed and maximum counts, and the number
+   passing the minimum count, per primer and direction. State the scope of
+   any capped discovery. Gate — exact fixture counts distinguish no match,
+   below-threshold matches, and adequate matches without a connecting path.
+   [#183](https://github.com/caseywdunn/sharkmer/issues/183)
+4. **Explain length failures.** Report bounded length and support summaries
+   for observed out-of-range paths that reach the end primer. Report a search
+   that stops at its length or work limit separately. Gate — short and long
+   completions have the correct direction of failure, truncated searches show
+   their limit, and near-misses remain diagnostic entries.
+   [#184](https://github.com/caseywdunn/sharkmer/issues/184)
+5. **Reduce low-value warning output.** Use the completion diagnostics from
+   #184 to distinguish repeat hypotheses that reach both primers from paths
+   clipped at the length ceiling. Select a deterministic per-target cap from
+   the frozen comparison, and report how many candidates were withheld and why.
+   Retain eligible warning records in the same FASTA, including on targets
+   with standard products, and keep `--no-emit-uncertain`. Gate — standard
+   controls match v4.0.0, including
+   completed products at the length limit. Audit cases emit fewer low-value
+   warnings, and changes to reference-supported warning-only recovery are
+   reviewed before setting the default cap. Treat missing reference evidence
+   as unassessed.
+   [#182](https://github.com/caseywdunn/sharkmer/issues/182)
+6. **Make ENA downloads more reliable.** This can start independently. Default
+   scheme-less ENA links to HTTPS. Reuse the HTTP client for bounded retries
+   and resume only when the verified compressed-byte offset, range response,
+   and source identity agree. Report transferred bytes, retries, and protocol
+   in stats.
+   Gate — an interrupted test stream produces the same selected reads, counts,
+   and products as the clean stream. Range mismatches and exhausted retries
+   preserve accepted outputs and leave the interrupted download incomplete.
+   [#188](https://github.com/caseywdunn/sharkmer/issues/188)
+7. **Default to compact stats.** Land the new summaries first, then add
+   `--stats compact` and `--stats full`. Both keep run and target summaries,
+   provenance, product IDs and lengths, warning evidence, and the fields used
+   for manifest validation. Full mode retains detailed traces. Mark the mode
+   in stats and document optional fields and the migration from v4.0.
+   Gate — both modes emit identical FASTA and validate against their own
+   manifests. Saved v4.0 fixtures still load, and the paired audit subset
+   measures the savings.
+   [#185 default decision](https://github.com/caseywdunn/sharkmer/issues/185#issuecomment-7176535353)
+8. **Validate and ship the eukaryote panel.** Compare the skimaudit v0.3
+   candidate with the v0.2 benchmark after #182–#184 and #186. Test
+   representative held-out runs across clades and read depths, track
+   target recovery, taxonomic resolution, and run cost, and
+   verify primer citations and cross-matches. Document primate sentinel results
+   separately from evidence for human identification. Gate — the panel passes
+   schema, export, and validation checks, and the representative results pass
+   agreed criteria set before tuning. If the gate needs general primer or
+   graph changes (#106, #146, or #147), review that dependency before expanding
+   v4.1 scope or moving panel delivery to a follow-up.
+   [#187](https://github.com/caseywdunn/sharkmer/issues/187)
+
+### Release gate
+
+- Run `scripts/release-check` and compare exact counts and standard FASTA
+  products against the frozen v4.0.0 controls under the same feasible settings.
+  Check warning and failure accounting, both stats modes, and interrupted ENA
+  inputs through their normal entry points. **Status:** pending.
+- Review the warning-retention comparison and representative panel evidence.
+  The wider nine-panel and low-coverage policy work follows under #129 and the
+  later recovery plan below. **Status:** pending.
+- Document compact stats as the default, how to request full diagnostics, and
+  which warning outputs and reported limits can change. Obtain user approval
+  to release. **Status:** pending.
+
+## Later — Read evidence and low-coverage nuclear recovery
 
 - [ ] [#129](https://github.com/caseywdunn/sharkmer/issues/129) — Complete the
   held-out registration and full nine-panel biological evaluation deferred
-  from v3.2, before further assembly-policy tuning or broad accuracy claims.
+  from v3.2, before new recovery-policy changes or broad accuracy claims.
   Preserve independent truth, callable targets, negative controls, and explicit
   unavailable/unassessed outcomes; regression success is not a substitute.
   Obtain an independently annotated Agalma ITS source without filling the gap
@@ -100,7 +180,7 @@ useful, with an explicit distinction from complete amplicons.
 Evaluate local multi-k assembly on recruited/replayed reads after single-k
 behavior is validated. Smaller k can restore overlap and larger k can resolve
 some repeats; neither establishes unobserved bases or unsupported phase.
-Do not make this experiment a requirement for shipping proven v4.1 gains.
+Keep this experiment separate from the release gate for the proven gains.
 
 ### Release gate
 
@@ -115,7 +195,7 @@ Do not make this experiment a requirement for shipping proven v4.1 gains.
   increase in false products; physical gaps remain partial/unknown.
 - Standard high-copy behavior remains a protected benchmark class.
 
-## v4.2 — Metagenomic diversity
+## Later — Metagenomic diversity
 
 - [ ] [#150](https://github.com/caseywdunn/sharkmer/issues/150) — Preserve rare templates through sPCR seed, threshold, and path search.
 - [ ] [#151](https://github.com/caseywdunn/sharkmer/issues/151) — Report supported haplotypes, uncertainty, and defensible target abundance.

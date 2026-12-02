@@ -1,9 +1,9 @@
 use crate::format::{format_bytes, format_count, format_duration};
 use crate::io::write_fasta_fields;
 use crate::kmer::FilteredKmerCounts;
-use crate::kmer::budget::MemoryClass;
 use crate::kmer::budget::collections::BudgetVec;
 use crate::kmer::budget::text::BudgetString;
+use crate::kmer::budget::{MemoryClass, ResourceExhausted, ResourceKind};
 use crate::output::OutputTransaction;
 use crate::pcr;
 use anyhow::{Context, Result};
@@ -13,6 +13,29 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 pub(crate) mod yaml;
+
+/// Requested and effective per-target node limits for this run.
+#[derive(Serialize)]
+pub(crate) struct AssemblyNodeBudget {
+    requested: usize,
+    pub(crate) effective: usize,
+}
+
+impl AssemblyNodeBudget {
+    /// Report any reduction required by the per-target graph allowance.
+    pub(crate) fn fit(requested: usize, ceiling: Option<usize>) -> Self {
+        let effective = ceiling.map_or(requested, |limit| requested.min(limit));
+        if effective < requested {
+            warn!(
+                "Per-target node budget reduced from {requested} to {effective} for the graph allowance. Raise --memory-budget if more memory is available."
+            );
+        }
+        Self {
+            requested,
+            effective,
+        }
+    }
+}
 
 /// Provenance for the uncertain subset of a target's combined FASTA.
 #[derive(Serialize)]
@@ -139,6 +162,8 @@ pub(crate) struct RunStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) assembly_graph_buffers: Option<pcr::memory::admission::GraphBufferSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) assembly_node_budget: Option<AssemblyNodeBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_replay: Option<crate::replay::ReplaySummary>,
     pub(crate) sharkmer_version: &'static str,
     pub(crate) command: BudgetString,
@@ -185,6 +210,7 @@ pub(crate) fn run_pcr(
     max_nodes: usize,
     output_transaction: &mut OutputTransaction,
     graph_buffers: Option<&pcr::memory::admission::GraphBufferPool>,
+    target_local_graph_exhaustion: bool,
 ) -> Result<BudgetVec<PcrGeneResult>> {
     let result_budget = graph_buffers.map(pcr::memory::admission::GraphBufferPool::result_budget);
     let mut pcr_results = BudgetVec::in_class(result_budget, MemoryClass::RetainedResults);
@@ -250,6 +276,28 @@ pub(crate) fn run_pcr(
                         let summary = lease
                             .as_ref()
                             .map(pcr::memory::admission::TargetGraphLease::summary);
+                        let result = match result {
+                            Err(error)
+                                if target_local_graph_exhaustion
+                                    && lease.is_some()
+                                    && error.downcast_ref::<ResourceExhausted>().is_some_and(
+                                        |limit| {
+                                            limit.resource
+                                                == ResourceKind::StageMemory(
+                                                    MemoryClass::TargetGraphs,
+                                                )
+                                        },
+                                    ) =>
+                            {
+                                pcr::PcrOutcome::failed(
+                                    format_args!("target graph memory budget exceeded"),
+                                    pcr_params.emit_uncertain,
+                                    diagnostic_limits,
+                                    result_budget,
+                                )
+                            }
+                            other => other,
+                        };
                         result.map(|outcome| (outcome, summary))
                     });
                 (pcr_params, fasta)
@@ -636,6 +684,7 @@ mod tests {
                     100_000,
                     &mut transaction,
                     Some(&pool),
+                    false,
                 )
             })
             .unwrap();
@@ -724,6 +773,7 @@ mod tests {
                     100_000,
                     &mut transaction,
                     Some(&pool),
+                    false,
                 )
             }) {
                 Ok(results) => {

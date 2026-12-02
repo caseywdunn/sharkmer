@@ -1,6 +1,6 @@
 #![allow(clippy::manual_is_multiple_of)]
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use log::{debug, info};
 use std::io::IsTerminal;
@@ -24,7 +24,7 @@ mod stats;
 mod test_alloc;
 
 use cli::Args;
-use stats::{InputSourceStats, RunStats, StageTimings};
+use stats::{AssemblyNodeBudget, InputSourceStats, RunStats, StageTimings};
 
 #[global_allocator]
 #[cfg(not(test))]
@@ -152,6 +152,26 @@ fn main() -> Result<()> {
     if args.dry_run {
         cli::handle_dry_run(&args, &sample, &directory, &pcr_runs);
     }
+    let graph_target_bytes = (!pcr_runs.is_empty() && args.graph_buffer_budget_mib() > 0)
+        .then(|| {
+            args.graph_buffer_target_mib
+                .checked_mul(1 << 20)
+                .context("Per-target graph-buffer budget overflow")
+        })
+        .transpose()?;
+    let graph_node_limit = graph_target_bytes
+        .filter(|_| args.uses_production_defaults())
+        .map(pcr::memory::estimated_node_limit)
+        .transpose()?;
+    if graph_node_limit.is_some() {
+        ensure!(
+            args.node_budget_global != Some(0),
+            "Node budget must be positive"
+        );
+    }
+    let pinned_node_budget = args
+        .node_budget_global
+        .map(|requested| AssemblyNodeBudget::fit(requested, graph_node_limit));
     let ingestion = ingestion.context("Prepared ingestion is unavailable")?;
 
     // Create the output directory now that we know this is not a dry run
@@ -275,11 +295,11 @@ fn main() -> Result<()> {
     };
 
     // Resolve the per-gene/threshold node budget from user input or data volume
-    let node_budget_global = match args.node_budget_global {
+    let node_budget = match pinned_node_budget {
         Some(budget) => {
             info!(
                 "Per-gene/threshold node budget: {} (pinned via --node-budget-global)",
-                budget
+                budget.effective
             );
             budget
         }
@@ -291,7 +311,7 @@ fn main() -> Result<()> {
                 n_bases_ingested,
                 n_bases_ingested / 150_000_000
             );
-            budget
+            AssemblyNodeBudget::fit(budget, graph_node_limit)
         }
     };
 
@@ -310,15 +330,13 @@ fn main() -> Result<()> {
             .context("Failed to initialize thread pool")?;
     }
 
-    let graph_buffers = if args.graph_buffer_budget_mib() > 0 && !pcr_runs.is_empty() {
+    let graph_buffers = if let Some(target_bytes) = graph_target_bytes {
         let budget = kmer_counts
             .resource_budget()
             .context("Graph-buffer budgeting requires exact counts")?;
         Some(pcr::memory::admission::GraphBufferPool::new(
             std::sync::Arc::clone(budget),
-            args.graph_buffer_target_mib
-                .checked_mul(1 << 20)
-                .context("Per-target graph-buffer budget overflow")?,
+            target_bytes,
         )?)
     } else {
         None
@@ -335,9 +353,10 @@ fn main() -> Result<()> {
         args.dump_graph,
         show_progress,
         threading_reads.as_ref().map(io::ThreadingInput::source),
-        node_budget_global,
+        node_budget.effective,
         &mut output_transaction,
         graph_buffers.as_ref(),
+        graph_node_limit.is_some(),
     )?;
     let pcr_s = pcr_start.elapsed().as_secs_f64();
 
@@ -358,6 +377,7 @@ fn main() -> Result<()> {
             .as_ref()
             .map(pcr::memory::admission::GraphBufferPool::summary)
             .transpose()?,
+        assembly_node_budget: (!pcr_runs.is_empty()).then_some(node_budget),
         read_replay: threading_reads
             .as_ref()
             .map(|input| input.summary(result_budget))

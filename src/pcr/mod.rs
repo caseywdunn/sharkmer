@@ -367,6 +367,30 @@ pub struct PcrOutcome {
     pub(crate) uncertain_products: Option<UncertainProducts>,
 }
 
+impl PcrOutcome {
+    /// Record a target failure before an assembly result was completed.
+    pub(crate) fn failed(
+        reason: std::fmt::Arguments<'_>,
+        emit_uncertain: bool,
+        limits: WithheldDiagnosticLimits,
+        result_budget: Option<&Arc<ResourceBudget>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            failure_reason: Some(BudgetString::format(
+                reason,
+                result_budget,
+                MemoryClass::RetainedResults,
+            )?),
+            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            uncertain_products: emit_uncertain.then(|| {
+                UncertainProducts::empty(inclusive_sequence_limits(limits), result_budget)
+            }),
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct WithheldDiagnosticCapSet {
     pub(crate) paths: usize,
@@ -540,6 +564,7 @@ impl TryClone for PcrThresholdDiagnostic {
             threshold: TryClone::try_clone(&self.threshold)?,
             connectivity_found: TryClone::try_clone(&self.connectivity_found)?,
             node_budget_reached: TryClone::try_clone(&self.node_budget_reached)?,
+            node_budget_extension: self.node_budget_extension,
             scc_evaluated: TryClone::try_clone(&self.scc_evaluated)?,
             path_search_evaluated: TryClone::try_clone(&self.path_search_evaluated)?,
             omitted_self_loop_nodes: TryClone::try_clone(&self.omitted_self_loop_nodes)?,
@@ -615,6 +640,8 @@ pub struct PcrThresholdDiagnostic {
     pub threshold: u64,
     pub connectivity_found: bool,
     pub node_budget_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_budget_extension: Option<graph::NodeBudgetExtension>,
     pub scc_evaluated: bool,
     pub path_search_evaluated: bool,
     pub omitted_self_loop_nodes: usize,
@@ -1054,6 +1081,7 @@ fn evaluate_threshold_graph(
         threshold: min_count,
         connectivity_found: true,
         node_budget_reached: false,
+        node_budget_extension: None,
         scc_evaluated: true,
         path_search_evaluated: true,
         omitted_self_loop_nodes,
@@ -1185,23 +1213,16 @@ pub(crate) fn do_pcr_with_graph_budget(
     };
 
     if params.max_length < kmer_counts.get_k() {
-        return Ok(PcrOutcome {
-            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            failure_reason: Some(BudgetString::format(
-                format_args!(
-                    "max-length {} is shorter than k-mer length {}",
-                    params.max_length,
-                    kmer_counts.get_k()
-                ),
-                result_budget,
-                MemoryClass::RetainedResults,
-            )?),
-            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            uncertain_products: params
-                .emit_uncertain
-                .then(|| UncertainProducts::empty(emission_limits, result_budget)),
-        });
+        return PcrOutcome::failed(
+            format_args!(
+                "max-length {} is shorter than k-mer length {}",
+                params.max_length,
+                kmer_counts.get_k()
+            ),
+            params.emit_uncertain,
+            withheld_diagnostic_limits,
+            result_budget,
+        );
     }
 
     gene_info!(params.gene_name, "Preprocessing primers");
@@ -1226,19 +1247,12 @@ pub(crate) fn do_pcr_with_graph_budget(
             params.gene_name,
             "Suggested actions: optimize primer sequence, or increase the number of reads."
         );
-        return Ok(PcrOutcome {
-            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            failure_reason: Some(BudgetString::format(
-                format_args!("{} not found", which),
-                result_budget,
-                MemoryClass::RetainedResults,
-            )?),
-            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            uncertain_products: params
-                .emit_uncertain
-                .then(|| UncertainProducts::empty(emission_limits, result_budget)),
-        });
+        return PcrOutcome::failed(
+            format_args!("{} not found", which),
+            params.emit_uncertain,
+            withheld_diagnostic_limits,
+            result_budget,
+        );
     }
 
     // Log forward primer kmers for diagnostics
@@ -1388,7 +1402,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         // Unified bidirectional extension: processes forward and reverse
         // seeds in one pass with an interleaved frontier. Symmetric — swapping
         // forward/reverse primer labels doesn't change behavior.
-        let (final_graph, _final_lookup, found, extension_repeat_markers, node_budget_reached) =
+        let (final_graph, _final_lookup, found, extension_repeat_markers, node_budget_extension) =
             graph::extend_graph(
                 fresh_graph,
                 fresh_lookup,
@@ -1401,6 +1415,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         // Extension lookup is not used by pruning, threading or path search.
         // Release its owned table before their transient resize peaks.
         drop(_final_lookup);
+        let node_budget_reached = node_budget_extension.is_some();
         if !found {
             let threshold_failure = if node_budget_reached {
                 "node budget exceeded"
@@ -1416,6 +1431,7 @@ pub(crate) fn do_pcr_with_graph_budget(
                 threshold: *min_count,
                 connectivity_found: false,
                 node_budget_reached,
+                node_budget_extension,
                 omitted_self_loop_nodes: extension_repeat_markers.omitted_self_loop_sub_kmers.len(),
                 retained_collision_edges: extension_repeat_markers.retained_collision_edges.len(),
                 failure_reason: Some(BudgetString::from_str(
@@ -1444,6 +1460,7 @@ pub(crate) fn do_pcr_with_graph_budget(
             result_budget,
         )?;
         evaluation.diagnostic.node_budget_reached = node_budget_reached;
+        evaluation.diagnostic.node_budget_extension = node_budget_extension;
 
         if !evaluation.records.is_empty() {
             gene_info!(

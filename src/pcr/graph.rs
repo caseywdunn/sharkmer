@@ -348,6 +348,13 @@ pub(super) struct ExtensionRepeatMarkers {
     pub retained_collision_edges: BudgetSet<EdgeIndex>,
 }
 
+/// Nodes discovered by each direction, including its primer seeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct NodeBudgetExtension {
+    forward_nodes_discovered: usize,
+    reverse_nodes_discovered: usize,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct RepeatMarkers {
     pub omitted_self_loop_sub_kmers: BudgetSet<u64>,
@@ -384,7 +391,7 @@ pub(super) fn extend_graph(
     NodeLookup,
     bool,
     ExtensionRepeatMarkers,
-    bool,
+    Option<NodeBudgetExtension>,
 )> {
     let mut graph = graph.into();
     let suffix_mask: u64 = get_suffix_mask(&kmer_counts.get_k());
@@ -610,7 +617,10 @@ pub(super) fn extend_graph(
         node_lookup,
         found_path,
         repeat_markers,
-        node_budget_reached,
+        node_budget_reached.then(|| NodeBudgetExtension {
+            forward_nodes_discovered: added_by_fwd.len(),
+            reverse_nodes_discovered: added_by_rev.len(),
+        }),
     ))
 }
 
