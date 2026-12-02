@@ -242,6 +242,13 @@ guarantees. Argument-validation failures leave previous results untouched.
 
 Reads downloaded via `--ena` are cached (SHA-256 verified) under a shared cache directory so repeated runs on the same accession do not re-download. Use `--cache-dir` to override the location, `--no-cache` to stream directly without touching the cache, or `--clear-cache` to remove verified cached reads.
 
+Sharkmer uses HTTPS for scheme-less ENA file URLs. It retries transient
+download failures up to three times per file and resumes an interrupted
+stream when the server confirms the file's strong ETag, byte length, and
+requested range. `ena_download` in `stats.yaml` reports the protocol, retry
+count, and compressed file bytes passed to the FASTQ decoder. The summary
+is present when the run downloaded reads.
+
 Cooperating processes sharing a cache are serialized for the lifetime of a run,
 including read-threading replay.
 `--clear-cache` waits for that lease and removes only verified data/metadata

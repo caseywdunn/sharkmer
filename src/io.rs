@@ -66,6 +66,7 @@ pub(crate) struct ReadPlan {
     pub(crate) paired: bool,
     pub(crate) max_reads: u64,
     pub(crate) replay: Option<ReplayInput>,
+    pub(crate) ena_download: crate::http::EnaDownloadStats,
 }
 
 /// Replay ownership keeps its directory until the file has been removed.
@@ -1320,6 +1321,7 @@ pub(crate) fn ingest_reads(
 
     // Track the input source for Pass 2 re-reading
     let mut read_source_plan = ReadSourcePlan::Unavailable;
+    let mut ena_download = crate::http::EnaDownloadStats::default();
 
     if let Some(accession) = &args.ena {
         // Stream reads from ENA (use cached result if available)
@@ -1333,7 +1335,7 @@ pub(crate) fn ingest_reads(
         let mut cached_paths: Vec<PathBuf> = Vec::new();
         let mut is_cached = false;
         for url in &ena_result.urls {
-            let reader: Box<dyn BufRead> = if let Some(cache) = cache_config {
+            let reader: Box<dyn BufRead + '_> = if let Some(cache) = cache_config {
                 // Use cache: lookup or download
                 let cached = if let Some(counter) = &state.direct {
                     cache.lookup_bounded(url, max_reads, &counter.budget)?
@@ -1347,16 +1349,11 @@ pub(crate) fn ingest_reads(
                     }
                     None => {
                         info!("Cache miss for {}, downloading...", url);
-                        if let Some(counter) = &state.direct {
-                            cache.download_to_cache_bounded(
-                                url,
-                                max_reads,
-                                counter.record_bytes,
-                                &counter.budget,
-                            )?
-                        } else {
-                            cache.download_to_cache(url, max_reads)?
-                        }
+                        let resources = state
+                            .direct
+                            .as_ref()
+                            .map(|counter| (counter.record_bytes, &counter.budget));
+                        cache.download_ena(url, max_reads, resources, &mut ena_download)?
                     }
                 };
                 cached_paths.push(local_path.clone());
@@ -1371,8 +1368,8 @@ pub(crate) fn ingest_reads(
             } else {
                 // No cache: stream directly
                 info!("Streaming from {} (no cache)...", url);
-                let response =
-                    crate::http::get(url).with_context(|| format!("Failed to download {}", url))?;
+                let response = crate::http::EnaDownload::open(url, &mut ena_download)
+                    .with_context(|| format!("Failed to download {}", url))?;
                 Box::new(crate::codec::Decoder::new(
                     response,
                     state.direct.as_ref().map(|counter| &counter.budget),
@@ -1538,6 +1535,7 @@ pub(crate) fn ingest_reads(
         source: read_source_plan,
         paired: args.paired,
         max_reads,
+        ena_download,
     };
 
     Ok((
@@ -1768,7 +1766,10 @@ fn read_one_fastq_record<R: BufRead>(
 
 /// Re-read FASTQ sequences for Pass 2 (read threading).
 /// Opens the same sources used in Pass 1 and collects sequences into `ReadRecord`s.
-pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<Vec<ReadRecord>> {
+pub(crate) fn reread_sequences(
+    plan: &mut ReadPlan,
+    show_progress: bool,
+) -> Result<Vec<ReadRecord>> {
     let start = std::time::Instant::now();
     info!("Pass 2: re-reading sequences for read threading...");
 
@@ -1785,8 +1786,7 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
             let mut paths = Vec::new();
             for url in urls {
                 info!("Downloading {} for Pass 2...", url);
-                let response = ureq::get(url)
-                    .call()
+                let mut response = crate::http::EnaDownload::open(url, &mut plan.ena_download)
                     .with_context(|| format!("Failed to download {} for Pass 2", url))?;
                 // Create a unique temp file (random suffix) in the system temp
                 // directory. The NamedTempFile guard is kept alive in
@@ -1797,7 +1797,7 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
                     .suffix(".fastq.gz")
                     .tempfile()
                     .context("Failed to create temp file for Pass 2")?;
-                std::io::copy(&mut response.into_reader(), tmp.as_file_mut())
+                std::io::copy(&mut response, tmp.as_file_mut())
                     .context("Failed to write Pass 2 temp file")?;
                 paths.push(tmp.path().to_path_buf());
                 _pass2_tempfiles.push(tmp);
@@ -2418,11 +2418,12 @@ mod tests {
 
         let ingested_sequences = read_sequences(&path, 0).unwrap().0;
         let replayed = reread_sequences(
-            &ReadPlan {
+            &mut ReadPlan {
                 replay: None,
                 source: ReadSourcePlan::CachedRemote(vec![path]),
                 paired: false,
                 max_reads: 0,
+                ena_download: Default::default(),
             },
             false,
         )

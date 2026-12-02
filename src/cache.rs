@@ -131,12 +131,14 @@ impl CacheConfig {
     /// reads (0 = unlimited). The remote gzipped FASTQ is decompressed on the
     /// fly, and only the retained reads are re-compressed into the cache file.
     /// Returns the path to the cached file.
+    #[cfg(test)]
     pub(crate) fn download_to_cache(&self, url: &str, max_reads: u64) -> Result<PathBuf> {
-        self.download(url, max_reads, None)
+        self.download_ena(url, max_reads, None, &mut Default::default())
     }
 
     /// Bound remote cache-miss records under the exact counter's shared input
     /// allowance before allocating a line or replacing a verified cache entry.
+    #[cfg(test)]
     pub(crate) fn download_to_cache_bounded(
         &self,
         url: &str,
@@ -144,14 +146,20 @@ impl CacheConfig {
         record_bytes: usize,
         budget: &Arc<ResourceBudget>,
     ) -> Result<PathBuf> {
-        self.download(url, max_reads, Some((record_bytes, budget)))
+        self.download_ena(
+            url,
+            max_reads,
+            Some((record_bytes, budget)),
+            &mut Default::default(),
+        )
     }
 
-    fn download(
+    pub(crate) fn download_ena(
         &self,
         url: &str,
         max_reads: u64,
         resources: Option<(usize, &Arc<ResourceBudget>)>,
+        stats: &mut crate::http::EnaDownloadStats,
     ) -> Result<PathBuf> {
         let key = cache_key(url);
         let data_path = self.data_path(&key);
@@ -171,8 +179,8 @@ impl CacheConfig {
         );
 
         // Input pipeline: HTTP → MultiGzDecoder → BufReader
-        let response =
-            crate::http::get(url).with_context(|| format!("Failed to download {}", url))?;
+        let response = crate::http::EnaDownload::open(url, stats)
+            .with_context(|| format!("Failed to download {}", url))?;
         let transaction = transaction::Transaction::begin(&self.cache_dir, &key, previous, budget)?;
         let mut temporary = CacheTemporary::create(transaction.directory(), ".new-data-", budget)?;
         let buf_reader = crate::codec::Decoder::new(response, budget)?;
@@ -619,6 +627,47 @@ mod tests {
             );
             assert_eq!(budget.snapshot().reserved_memory_bytes, 0);
         }
+    }
+
+    #[test]
+    fn exhausted_ena_retries_preserve_the_previous_verified_cache_entry() {
+        use crate::http::tests::{TestResponse, serve_test_responses};
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = CacheConfig::new(Some(directory.path())).unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(b"@read\nACGT\n+\nIIII\n").unwrap();
+        let bytes = gzip.finish().unwrap();
+        let offset = bytes.len() / 2;
+        let mut responses = vec![
+            TestResponse::ena_file(&bytes, bytes.len()),
+            TestResponse::ena_file(&bytes, offset),
+        ];
+        for _ in 0..3 {
+            let error_body = b"@unavailable\nTTTT\n+\nIIII\n".to_vec();
+            responses.push(TestResponse {
+                status: 503,
+                headers: String::new(),
+                declared_length: error_body.len(),
+                body: error_body,
+                expected_resume: Some(offset),
+            });
+        }
+        let (url, server) = serve_test_responses(responses);
+        let path = cache.download_to_cache(&url, 0).unwrap();
+        let accepted_bytes = fs::read(&path).unwrap();
+        let meta_path = cache.meta_path(&cache_key(&url));
+        let accepted_meta = fs::read(&meta_path).unwrap();
+        let mut stats = crate::http::EnaDownloadStats::default();
+        let error = cache.download_ena(&url, 0, None, &mut stats).unwrap_err();
+        assert!(format!("{error:#}").contains("Failed to resume ENA file"));
+        let stats = serde_yaml_ng::to_value(&stats).unwrap();
+        assert_eq!(stats["retries"].as_u64(), Some(3));
+        assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(offset as u64));
+        server.join().unwrap();
+        assert_eq!(cache.lookup(&url, 0).unwrap().as_ref(), Some(&path));
+        assert_eq!(fs::read(&path).unwrap(), accepted_bytes);
+        assert_eq!(fs::read(&meta_path).unwrap(), accepted_meta);
     }
 
     #[test]

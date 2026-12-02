@@ -22,9 +22,9 @@ fn values(result: &EnaResult) -> (Vec<String>, Option<String>) {
     )
 }
 
-// Frozen v3/v4-pre-migration selection: whole-response lines/column vectors,
-// first data row only, first duplicate header, existing URL prefix semantics.
-fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
+// Reference selection with whole-response vectors, first data row and first
+// duplicate header. Scheme-less file URLs use HTTPS.
+fn reference(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
     let body = String::from_utf8_lossy(body);
     let lines: Vec<_> = body.lines().collect();
     ensure!(lines.len() >= 2, "no results");
@@ -42,7 +42,7 @@ fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
             if u.starts_with("ftp://") || u.starts_with("http") {
                 u.to_owned()
             } else {
-                format!("http://{u}")
+                format!("https://{u}")
             }
         })
         .collect();
@@ -55,11 +55,11 @@ fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
 }
 
 #[test]
-fn iterator_selection_matches_historical_rows_columns_url_order_and_lossy_text() {
+fn iterator_selection_matches_rows_columns_url_order_and_lossy_text() {
     let cases: &[&[u8]] = &[
         b"", b"fastq_ftp\n", b"unrecognized\nsource\n", b"fastq_ftp\tname\n\tvalue\n",
         b"run_accession\tfastq_ftp\tscientific_name\nSRR1\tftp.sra/a_1.gz;ftp.sra/a_2.gz\tHomo sapiens\nSRR2\tignored.gz\tDifferent species\n",
-        b"scientific_name\tfastq_ftp\r\n  Species name  \tftp://host/a;https://host/b;httpx://odd;;host/c\r\n",
+        b"scientific_name\tfastq_ftp\r\n  Species name  \tftp://host/a;https://host/b;http://host/d;httpx://odd;;host/c\r\n",
         b"fastq_ftp\tfastq_ftp\tscientific_name\tscientific_name\nhost/first\thost/ignored\tfirst\tignored\n",
         b"fastq_ftp\tscientific_name\nhost/a;\t \n", b"fastq_ftp\n;;;\n",
         b"fastq_ftp\tscientific_name\nhost/\xff\tSpecies\xf0\x9f\x92\nignored\xff\n",
@@ -69,7 +69,7 @@ fn iterator_selection_matches_historical_rows_columns_url_order_and_lossy_text()
     for bytes in cases {
         let ledger = budget(2 << 20);
         let actual = read_response(Cursor::new(bytes), "SRR1", Some(&ledger));
-        let expected = historical(bytes);
+        let expected = reference(bytes);
         assert_eq!(actual.is_ok(), expected.is_ok(), "body={bytes:?}");
         if let Ok(result) = &actual {
             assert_eq!(values(result), expected.unwrap());
@@ -153,7 +153,7 @@ fn whole_body_limit_and_tail_io_errors_are_enforced_before_first_row_success() {
     bytes.resize(BODY_LIMIT, b'\n');
     let ledger = budget(64 << 20);
     let result = read_response(Cursor::new(&bytes), "SRR1", Some(&ledger)).unwrap();
-    assert_eq!(result.urls[0].as_str(), "http://host/a");
+    assert_eq!(result.urls[0].as_str(), "https://host/a");
     drop(result);
     bytes.push(b'x');
     let error = read_response(Cursor::new(&bytes), "SRR1", Some(&ledger))
@@ -281,7 +281,7 @@ fn real_http_response_uses_owned_body_and_preserves_first_row_and_lossy_decoding
         .into_string()
         .unwrap();
     historical_server.join().unwrap();
-    let expected = historical(historical_text.as_bytes()).unwrap();
+    let expected = reference(historical_text.as_bytes()).unwrap();
     let (url, server) = serve_once(body);
     let ledger = budget(2 << 20);
     let result = fetch(&url, "SRR1", Some(&ledger)).unwrap();
