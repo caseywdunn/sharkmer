@@ -174,7 +174,7 @@ release check used by CI on pull requests into `master`:
     scripts/release-check
 
 The check runs formatting, Clippy and Rust tests with both backends, the full
-Python suite, the offline reference audit, all nine built-in panels and the
+Python suite, the offline reference audit, all built-in panels and the
 reference example (schemas, exports, and loader dry runs), and the pinned
 known-answer CLI fixture. It checks Cargo/lockfile/changelog agreement and,
 for release versions, the recipe version. It does not run the biological

@@ -1,0 +1,412 @@
+name: eukaryota
+schema_version: "2"
+panel_version: 0.3.0
+description: "Nuclear and organellar markers for screening eukaryotic genome-skimming and whole-genome reads."
+clade: "Eukaryota"
+taxon_id: 2759
+status: experimental
+notes: >-
+  Compare recovered sequences with taxonomic references before assigning a
+  taxon. The broad rRNA targets can match multiple lineages. Use a clade
+  panel for focused marker recovery within a known group.
+
+maintainers:
+  - name: "Casey W. Dunn"
+    orcid: "https://orcid.org/0000-0003-0628-5150"
+
+changelog:
+  - panel_version: 0.3.0
+    date: 2026-12-02
+    changes: "First built-in version, based on the skimaudit v0.3 audit panel."
+
+primers:
+  # Nuclear 18S rRNA: primary marker, classified against SILVA SSU.
+  - gene: "18S"
+    region: "full"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "AACCTGGTTGATCCTGCCAGT"
+    reverse_seq: "TGATCCTTCTGCAGGTTCACCTAC"
+    min_length: 1500
+    max_length: 2600
+    expected_length: 1800
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Medlin et al. 1988 https://doi.org/10.1016/0378-1119(88)90066-2"
+    notes: "Near full-length 18S; universal eukaryotic primers at the gene termini."
+
+  - gene: "18S"
+    region: "V4-V5"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "CTGGTGCCAGCAGCCGCGGYAA"
+    reverse_seq: "TCCGTCAATTYCTTTAAGTT"
+    min_length: 500
+    max_length: 1000
+    expected_length: 700
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Machida and Knowlton 2012 https://doi.org/10.1371/journal.pone.0046180"
+    notes: "Internal 18S fallback for runs where a full-length product is not assembled."
+
+  # Nuclear 28S rRNA: second nuclear locus, classified against SILVA LSU.
+  - gene: "28S"
+    region: "D1-D6"
+    gene_type: "rRNA_LSU"
+    copy_number: "high_copy"
+    forward_seq: "CCYYAGTAACGGCGAGT"
+    reverse_seq: "SWACAGATGGTAGCTTCG"
+    min_length: 2400
+    max_length: 4000
+    expected_length: 3200
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Evans et al. 2008 https://doi.org/10.1186/1471-2148-8-139"
+
+  - gene: "28S"
+    region: "D2-D3"
+    gene_type: "rRNA_LSU"
+    copy_number: "high_copy"
+    forward_seq: "GGGAAAGAAGACCCTGTTGAG"
+    reverse_seq: "GCTTGGCBGCCACAAGCCAGTTA"
+    min_length: 400
+    max_length: 1100
+    expected_length: 750
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Machida and Knowlton 2012 https://doi.org/10.1371/journal.pone.0046180"
+
+  # Nuclear ITS (18S 3' end to 28S 5' end): fungi, plants, protists.
+  - gene: "ITS"
+    region: "ITS1-5.8S-ITS2"
+    gene_type: "ITS"
+    copy_number: "high_copy"
+    forward_seq: "GTAGGTGAACCTGCAGAAGGATCA"
+    reverse_seq: "ACTCGCCGTTACTRRGG"
+    min_length: 300
+    max_length: 2000
+    expected_length: 800
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Forward is the reverse complement of 18S primer B, Medlin et al. 1988 https://doi.org/10.1016/0378-1119(88)90066-2; reverse is the reverse complement of 28S F97, Evans et al. 2008 https://doi.org/10.1186/1471-2148-8-139 (design from sharkmer cnidaria and insecta panels)"
+
+  # Animal mitochondrial markers.
+  - gene: "CO1"
+    region: "Folmer"
+    compartment: "mitochondrion"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "GGTCAACAAATCATAAAGATATTGG"
+    reverse_seq: "TAAACTTCAGGGTGACCAAAAAATCA"
+    min_length: 600
+    max_length: 800
+    expected_length: 709
+    min_count: 2
+    mismatches: 3
+    trim: 15
+    citation: "Folmer et al. 1994 (LCO1490/HCO2198) https://pubmed.ncbi.nlm.nih.gov/7881515/"
+
+  - gene: "16S"
+    region: "16Sar-16Sbr"
+    compartment: "mitochondrion"
+    gene_type: "rRNA_LSU"
+    copy_number: "high_copy"
+    forward_seq: "CGCCTGTTTATCAAAAACAT"
+    reverse_seq: "CCGGTCTGAACTCAGATCACGT"
+    min_length: 350
+    max_length: 800
+    expected_length: 560
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "16Sar-L/16Sbr-H, The Simple Fool's Guide to PCR, Palumbi et al. 1991 https://palumbilab.stanford.edu/sites/g/files/sbiybj26116/files/media/file/simplefoolsmaster.pdf"
+
+  # Plant plastid markers.
+  - gene: "rbcL"
+    region: "rbcLa"
+    compartment: "plastid"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "ATGTCACCACAAACAGAGACTAAAGC"
+    reverse_seq: "GTAAAATCAAGTCCACCRCG"
+    min_length: 500
+    max_length: 700
+    expected_length: 600
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Levin et al. 2003 https://doi.org/10.3732/ajb.90.1.107 (rbcLa-F); Kress et al. 2009 https://doi.org/10.1073/pnas.0909820106 (rbcLa-R, also called rbcLa SI_Rev)"
+
+  - gene: "trnL-F"
+    compartment: "plastid"
+    gene_type: "noncoding"
+    copy_number: "high_copy"
+    forward_seq: "GGTTCAAGTCCCTCTATCCC"
+    reverse_seq: "ATTTGAACTGGTGACACGAG"
+    min_length: 200
+    max_length: 600
+    expected_length: 400
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Primers e and f, Taberlet et al. 1991 https://doi.org/10.1007/BF00037152 (from sharkmer angiospermae panel)"
+
+  # --- Added in 0.2.0 ---
+
+  # Short 18S regions that amplify where the full-length product fails (divergent protists).
+  - gene: "18S"
+    region: "V7"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "GGCCGTTCTTAGTTGGTGGA"
+    reverse_seq: "TGCGGCCCAGAACATCTAAG"
+    min_length: 50
+    max_length: 300
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Damian-Serrano et al. 2022 https://doi.org/10.1371/journal.pone.0267761 (sharkmer metazoa panel)"
+
+  - gene: "18S"
+    region: "V9"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "GTACACACCGCCCGTC"
+    reverse_seq: "TGATCCTTCTGCAGGTTCACCTAC"
+    min_length: 80
+    max_length: 300
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Earth Microbiome Project 1391f/EukBr protocol https://earthmicrobiome.org/protocols-and-standards/18s/"
+    notes: "The 1391f/EukBr pair can also amplify bacterial and archaeal rRNA. Compare recovered sequences with references before assigning a lineage."
+
+  # 28S D1-D3: shorter LSU region, widely used for fungi; tests the eudicot 28S gap.
+  - gene: "28S"
+    region: "D1-D3"
+    gene_type: "rRNA_LSU"
+    copy_number: "high_copy"
+    forward_seq: "ACCCGCTGAACTTAAGC"
+    reverse_seq: "TCCTGAGGGAAACTTCG"
+    min_length: 700
+    max_length: 1400
+    expected_length: 900
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "LR0R and LR5, Vilgalys lab fungal rDNA primer list https://sites.duke.edu/vilgalyslab/rdna_primers_for_fungi/"
+
+  # Vertebrate mitochondrial markers.
+  - gene: "CO1"
+    region: "FishF1-FishR1"
+    compartment: "mitochondrion"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "TCAACCAACCACAAAGACATTGGCAC"
+    reverse_seq: "TAGACTTCTGGGTGGCCAAAGAATCA"
+    min_length: 550
+    max_length: 800
+    expected_length: 650
+    min_count: 2
+    mismatches: 3
+    trim: 15
+    citation: "Ward et al. 2005 https://doi.org/10.1098/rstb.2005.1716 (sharkmer teleostei panel)"
+
+  - gene: "CytB"
+    region: "L14841-H15149"
+    compartment: "mitochondrion"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "AAAGCTTCCATCCAACATCTCAGCATGATGAAA"
+    reverse_seq: "AAACTGCAGCCCCTCAGAATGATATTTGTCCTCA"
+    min_length: 250
+    max_length: 600
+    min_count: 2
+    mismatches: 3
+    trim: 15
+    citation: "Kocher et al. 1989 https://doi.org/10.1073/pnas.86.16.6196 (sharkmer teleostei panel)"
+    notes: "Deliberate variant: the forward primer is Kocher L14841 without the first 2 bases of its 5' restriction-site tail (33 nt instead of 35); the reverse is H15149 as published."
+
+  - gene: "12S"
+    region: "Ac12S"
+    compartment: "mitochondrion"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "ACTGGGATTAGATACCCCACTATG"
+    reverse_seq: "GAGAGTGACGGGCGGTGT"
+    min_length: 200
+    max_length: 500
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Evans et al. 2016 https://doi.org/10.1111/1755-0998.12433; evaluated in Zhang et al. 2020 https://doi.org/10.1111/2041-210X.13485 (sharkmer teleostei panel)"
+
+  - gene: "12S"
+    region: "V5"
+    compartment: "mitochondrion"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "ACTGGGATTAGATACCCC"
+    reverse_seq: "TAGAACAGGCTCCTCTAG"
+    min_length: 60
+    max_length: 200
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Riaz et al. 2011 https://doi.org/10.1093/nar/gkr732"
+    notes: "Deliberate variant: the forward primer is the neighboring forward primer of Riaz et al. 2011 Table 3, which starts 7 bp upstream of 12S-V5F, not 12S-V5F itself."
+
+  # Invertebrate 12S and CytB (added in 0.3.0): the vertebrate pairs above fail to match
+  # most insects, molluscs and other invertebrates in the panel diagnosis.
+  - gene: "12S"
+    region: "12Sai-12Sbi"
+    compartment: "mitochondrion"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "AAACTAGGATTAGATACCCTATTAT"
+    reverse_seq: "AAGAGCGACGGGCGATGTGT"
+    min_length: 300
+    max_length: 600
+    expected_length: 430
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "12Sai/12Sbi, Simon et al. 1994 https://doi.org/10.1093/aesa/87.6.651; insect versions of L1091/H1478 of Kocher et al. 1989 https://doi.org/10.1073/pnas.86.16.6196"
+    notes: "Additional mitochondrial 12S target for invertebrates."
+
+  - gene: "CytB"
+    region: "UCYTB151F-UCYTB270R"
+    compartment: "mitochondrion"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "TGTGGRGCNACYGTWATYACTAA"
+    reverse_seq: "AANAGGAARTAYCAYTCNGGYTG"
+    min_length: 300
+    max_length: 550
+    expected_length: 410
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Merritt et al. 1998 (UCYTB151F/UCYTB270R) https://pubmed.ncbi.nlm.nih.gov/9597773/"
+    notes: "Additional mitochondrial cytochrome b target for invertebrates."
+
+  # Short degenerate COI for invertebrates where Folmer primers fail (inosines written as N).
+  - gene: "CO1"
+    region: "mlCOIintF-jgHCO2198"
+    compartment: "mitochondrion"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "GGWACWGGWTGAACWGTWTAYCCYCC"
+    reverse_seq: "TANACYTCNGGRTGNCCRAARAAYCA"
+    min_length: 250
+    max_length: 400
+    expected_length: 313
+    min_count: 2
+    mismatches: 1
+    trim: 15
+    citation: "Leray et al. 2013 https://doi.org/10.1186/1742-9994-10-34; Geller et al. 2013 https://doi.org/10.1111/1755-0998.12138"
+    notes: "Primer-site variation can prevent recovery from some human mitochondrial haplogroups, including L6."
+
+  # Primate Alu sentinels and a human mitochondrial ATP8 target. Lengths
+  # refer to emitted products with 15 bases retained per primer.
+  - gene: "Alu"
+    region: "left-monomer-LA46"
+    gene_type: "noncoding"
+    copy_number: "high_copy"
+    forward_seq: "GCGCGGTGGCTCACGCCTGT"
+    reverse_seq: "CCTCGGCCTCCCAAAGTGCT"
+    min_length: 30
+    max_length: 45
+    expected_length: 36
+    min_count: 2
+    mismatches: 1
+    trim: 15
+    citation: "Designed for the audit panel from the Dfam Alu consensus https://www.dfam.org/ (AluY positions 7-52); Alu left-monomer region as in Umetani et al. 2006 https://doi.org/10.1373/clinchem.2006.068577 (ALU247 forward overlaps)"
+    notes: "A clean Alu product can indicate primate DNA. Alu alone cannot distinguish humans from other primates. Compare with the right-arm target and classify the sequences."
+  - gene: "Alu"
+    region: "right-arm-RA51"
+    gene_type: "noncoding"
+    copy_number: "high_copy"
+    forward_seq: "GGAGCTTGCAGTGAGCCGAG"
+    reverse_seq: "TGTCGCCCAGGCTGGAGTGC"
+    min_length: 30
+    max_length: 55
+    expected_length: 41
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Designed for the audit panel from the Dfam Alu consensus https://www.dfam.org/ (AluY positions 213-264); forward primer in the Alu-specific right-arm region also targeted by Walker et al. 2005 https://doi.org/10.1016/j.ab.2004.09.036"
+    notes: "Primate sentinel used to corroborate the left-monomer Alu target. Observed in anthropoids and mouse lemurs in the audit controls."
+  - gene: "humanmt"
+    region: "ATP8"
+    gene_type: "protein_coding"
+    copy_number: "high_copy"
+    forward_seq: "AATATTAAACACAAACTACCACCTACCT"
+    reverse_seq: "TGGTTCTCAGGGTTTGTTATAA"
+    min_length: 45
+    max_length: 75
+    expected_length: 59
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Walker et al. 2005 https://doi.org/10.1016/j.ab.2004.09.036 (mtDNA target of the triplex human quantitation assay; sequences as given in US patent 7405044 and in NIST SP 260-189 Table 2, assay mtBatz, https://doi.org/10.6028/NIST.SP.260-189)"
+    notes: "Mitochondrial sentinel targeting human MT-ATP8. Confirm the product against a reference. A low-count rodent product occurred among the historical controls. Failure to recover this marker is inconclusive."
+
+  # Prokaryote 16S rRNA: detects runs dominated by bacteria or archaea. 515F-Y/926R also
+  # amplifies 18S, and both pairs amplify plastid and mitochondrial 16S; the SILVA
+  # identification separates these.
+  - gene: "prok16S"
+    region: "515FY-926R"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "GTGYCAGCMGCCGCGGTAA"
+    reverse_seq: "CCGYCAATTYMTTTRAGTTT"
+    min_length: 300
+    max_length: 700
+    expected_length: 410
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "Parada et al. 2016 https://doi.org/10.1111/1462-2920.13023"
+
+  - gene: "prok16S"
+    region: "27F-1492R"
+    gene_type: "rRNA_SSU"
+    copy_number: "high_copy"
+    forward_seq: "AGAGTTTGATCMTGGCTCAG"
+    reverse_seq: "GGTTACCTTGTTACGACTT"
+    min_length: 1200
+    max_length: 1700
+    expected_length: 1465
+    min_count: 2
+    mismatches: 2
+    trim: 15
+    citation: "27F-CM, Frank et al. 2008 https://doi.org/10.1128/AEM.02272-07. Short 1492R, Isenbarger et al. 2008 https://doi.org/10.1128/AEM.01938-07"
+
+validation:
+  samples:
+    - accession: SRR18306064
+      taxon: "Carassius auratus"
+      max_reads: [500000]
+
+    - accession: SRR4181749
+      taxon: "Neurospora crassa"
+      max_reads: [500000]
+
+    - accession: SRR35810150
+      taxon: "Cenchrus ciliaris"
+      max_reads: [500000]
+
+    - accession: SRR2043173
+      taxon: "Saccharina japonica"
+      max_reads: [500000]
+
+    - accession: ERR1419150
+      taxon: "Homo sapiens"
+      max_reads: [500000]
+      notes: "Control for Alu and mitochondrial ATP8 recovery."

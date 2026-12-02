@@ -146,6 +146,11 @@ storage.
    agreed criteria set before tuning. If the gate needs general primer or
    graph changes (#106, #146, or #147), review that dependency before expanding
    v4.1 scope or moving panel delivery to a follow-up.
+   **Technical checks passed locally 2026-12-02.** The experimental built-in
+   panel passed schema, export, and loader checks. It reproduced the
+   custom-panel output in four held-out positive controls and recovered both
+   Alu products and a reference-supported ATP8 product in the human control.
+   The representative recovery comparison and release decision remain open.
    [#187](https://github.com/caseywdunn/sharkmer/issues/187)
 
 ### Release gate
