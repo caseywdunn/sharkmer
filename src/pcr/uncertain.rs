@@ -47,11 +47,13 @@ pub(crate) struct UncertainProduct {
     pub(crate) id: BudgetString,
     pub(crate) description: BudgetString,
     pub(crate) assembly_status_causes: BudgetVec<&'static str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub(crate) oriented_sequence: BudgetString,
     pub(crate) sequence_sha256: BudgetString,
     /// Length of the emitted hypothesis, not an established biological length.
     pub(crate) sequence_length: usize,
     pub(crate) best_min_kmer_count: u64,
+    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) sources: BudgetVec<UncertainProductSource>,
 }
 
@@ -129,6 +131,7 @@ pub(crate) struct UncertainProducts {
     pub(crate) search_limits_reached: bool,
     pub(crate) retention_truncated: bool,
     pub(crate) marker_detail_truncated: bool,
+    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) thresholds: BudgetVec<UncertainThresholdSummary>,
     pub(crate) retained_path_records: usize,
     pub(crate) excluded_standard_equivalent_path_records: usize,
@@ -249,6 +252,14 @@ impl TryClone for UncertainProducts {
     }
 }
 impl UncertainProducts {
+    pub(crate) fn compact_stats(&mut self) {
+        self.thresholds = BudgetVec::in_class(None, MemoryClass::RetainedResults);
+        for product in self.products.iter_mut() {
+            product.oriented_sequence = BudgetString::new(None, MemoryClass::RetainedResults);
+            product.sources = BudgetVec::in_class(None, MemoryClass::RetainedResults);
+        }
+    }
+
     pub(super) fn empty(
         limits: WithheldDiagnosticLimits,
         budget: Option<&Arc<ResourceBudget>>,

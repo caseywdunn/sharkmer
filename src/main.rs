@@ -344,7 +344,7 @@ fn main() -> Result<()> {
 
     // Run in silico PCR
     let pcr_start = std::time::Instant::now();
-    let pcr_results = stats::run_pcr(
+    let mut pcr_results = stats::run_pcr(
         &kmer_counts.filtered_view(0),
         &pcr_runs,
         &sample,
@@ -359,6 +359,16 @@ fn main() -> Result<()> {
         graph_node_limit.is_some(),
     )?;
     let pcr_s = pcr_start.elapsed().as_secs_f64();
+    let stats_mode = args.stats.unwrap_or(if args.diagnose_withheld_paths {
+        stats::StatsMode::Full
+    } else {
+        stats::StatsMode::Compact
+    });
+    if stats_mode == stats::StatsMode::Compact {
+        for target in pcr_results.iter_mut() {
+            target.compact_stats();
+        }
+    }
 
     // Build and write run statistics
     let mut command = crate::kmer::budget::text::BudgetString::new(
@@ -384,6 +394,7 @@ fn main() -> Result<()> {
             .transpose()?
             .flatten(),
         sharkmer_version: env!("CARGO_PKG_VERSION"),
+        stats_mode,
         command,
         sample: crate::kmer::budget::text::BudgetString::from_str(
             &sample,
