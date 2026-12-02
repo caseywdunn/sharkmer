@@ -148,17 +148,44 @@ fn lower_threshold_is_tried_after_connected_path_is_too_long() {
 
 #[test]
 fn out_of_range_products_report_length_failure() {
-    for target_length in [160, 400] {
+    for (target_length, expected_reason) in [
+        (160, "completed paths were shorter than min-length"),
+        (400, "completed paths were longer than max-length"),
+        (
+            900,
+            "search reached max-length before an end primer was found",
+        ),
+    ] {
         let (targets, params) = synthetic_targets(&[target_length]);
         let counts = counts_for(&[(&targets[0], 100)]);
 
         let outcome = run_pcr(&counts, &params);
 
         assert!(outcome.records.is_empty());
-        assert_eq!(
-            outcome.failure_reason.as_deref(),
-            Some("connectivity found but no path satisfied the requested length range")
-        );
+        assert_eq!(outcome.failure_reason.as_deref(), Some(expected_reason));
+        let lengths = outcome
+            .threshold_diagnostics
+            .last()
+            .unwrap()
+            .length_diagnostics
+            .unwrap();
+        if target_length == 900 {
+            assert!(lengths.reached_max_length_without_end_primer > 0);
+            assert!(lengths.below_min_length.is_none());
+            assert!(lengths.above_max_length.is_none());
+            assert!(lengths.long_path_search.is_some());
+        } else {
+            let measured = if target_length < params.min_length {
+                lengths.below_min_length
+            } else {
+                lengths.above_max_length
+            }
+            .unwrap();
+            assert_eq!(measured.completed_paths, 1);
+            assert_eq!(measured.shortest, measured.longest);
+            assert_eq!(measured.shortest.sequence_length, target_length);
+            assert_eq!(measured.shortest.min_kmer_count, 100);
+        }
     }
 }
 
@@ -174,6 +201,14 @@ fn exact_length_boundaries_are_valid() {
 
         assert_eq!(outcome.records.len(), 1);
         assert_eq!(outcome.records[0].seq(), targets[0].as_bytes());
+        assert!(
+            outcome
+                .threshold_diagnostics
+                .last()
+                .unwrap()
+                .length_diagnostics
+                .is_none()
+        );
     }
 }
 

@@ -5,7 +5,7 @@ use super::memory::buffers::BudgetNodeSet;
 use crate::kmer::budget::collections::bytes;
 use crate::kmer::budget::collections::{BudgetMap, BudgetVec};
 use crate::kmer::budget::text::BudgetString;
-use crate::kmer::budget::{MemoryClass, ResourceBudget};
+use crate::kmer::budget::{MemoryClass, ResourceBudget, ResourceExhausted, ResourceKind};
 #[cfg(test)]
 use ahash::AHashMap;
 #[cfg(test)]
@@ -18,6 +18,7 @@ use petgraph::Direction;
 use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::stable_graph::StableDiGraph;
 use petgraph::visit::EdgeRef;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ use super::{
 
 /// The maximum number of fasta records to return
 const MAX_NUM_AMPLICONS: usize = 20;
+const LONG_PATH_EXTRA_BASES: usize = 256;
+const LONG_PATH_STATE_LIMIT: usize = 8192;
 
 /// One step along a found path: the node visited, and the edge that brought
 /// us into it. The starting node of a path has `edge = None`; every other
@@ -55,7 +58,87 @@ pub(super) struct PathSearchResult {
     pub path_limit_reached: bool,
     pub end_below_min_length: bool,
     pub max_length_reached: bool,
+    node_visit_limit_reached: bool,
+    pub length_diagnostics: LengthDiagnostics,
     pub withheld_path_diagnostics: Option<WithheldPathDiagnostics>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct LengthDiagnostics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) below_min_length: Option<ObservedLengths>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) above_max_length: Option<ObservedLengths>,
+    #[serde(skip_serializing_if = "super::is_zero_usize")]
+    pub(super) reached_max_length_without_end_primer: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) long_path_search: Option<LongPathSearch>,
+}
+
+impl LengthDiagnostics {
+    pub(super) fn observed(&self) -> bool {
+        self.below_min_length.is_some()
+            || self.above_max_length.is_some()
+            || self.reached_max_length_without_end_primer > 0
+            || self.long_path_search.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct ObservedLengths {
+    pub(super) completed_paths: usize,
+    pub(super) shortest: LengthWitness,
+    pub(super) longest: LengthWitness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct LengthWitness {
+    pub(super) sequence_length: usize,
+    pub(super) min_kmer_count: u64,
+}
+
+fn observe_length(
+    lengths: &mut Option<ObservedLengths>,
+    sequence_length: usize,
+    graph: &StableDiGraph<DBNode, DBEdge>,
+    path: &[PathStep],
+) {
+    let witness = || LengthWitness {
+        sequence_length,
+        // An end is observed only after following at least one edge.
+        min_kmer_count: path
+            .iter()
+            .filter_map(|&(_, edge)| edge.map(|edge| graph[edge].count))
+            .min()
+            .unwrap_or_default(),
+    };
+    if let Some(lengths) = lengths {
+        lengths.completed_paths += 1;
+        if sequence_length < lengths.shortest.sequence_length {
+            lengths.shortest = witness();
+        }
+        if sequence_length > lengths.longest.sequence_length {
+            lengths.longest = witness();
+        }
+    } else {
+        let first = witness();
+        *lengths = Some(ObservedLengths {
+            completed_paths: 1,
+            shortest: first,
+            longest: first,
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct LongPathSearch {
+    max_sequence_length: usize,
+    max_states: usize,
+    max_node_visits: usize,
+    length_limit_reached: bool,
+    state_limit_reached: bool,
+    node_visit_limit_reached: bool,
+    graph_buffer_limit_reached: bool,
 }
 
 pub(super) struct WithheldDiagnosticBudget {
@@ -835,6 +918,77 @@ pub(super) fn search_assembly_paths_budgeted(
     diagnostic_budget: Option<&mut WithheldDiagnosticBudget>,
     buffer_budget: Option<&Arc<ResourceBudget>>,
 ) -> Result<PathSearchResult> {
+    let mut result = search_paths_budgeted(
+        graph,
+        kmer_counts,
+        params,
+        edge_preferences,
+        repeat_markers,
+        diagnostic_budget,
+        buffer_budget,
+        None,
+    )?;
+
+    if result.completed_candidate_path_count == 0
+        && result
+            .length_diagnostics
+            .reached_max_length_without_end_primer
+            > 0
+        && params.max_length < usize::MAX
+    {
+        let mut limits = LongPathSearch {
+            max_sequence_length: params.max_length.saturating_add(LONG_PATH_EXTRA_BASES),
+            max_states: params.max_dfs_states.min(LONG_PATH_STATE_LIMIT),
+            max_node_visits: params.max_node_visits,
+            length_limit_reached: false,
+            state_limit_reached: false,
+            node_visit_limit_reached: false,
+            graph_buffer_limit_reached: false,
+        };
+        match search_paths_budgeted(
+            graph,
+            kmer_counts,
+            params,
+            edge_preferences,
+            repeat_markers,
+            None,
+            buffer_budget,
+            Some(limits),
+        ) {
+            Ok(probe) => {
+                result.length_diagnostics.above_max_length =
+                    probe.length_diagnostics.above_max_length;
+                limits.length_limit_reached = probe.max_length_reached;
+                limits.state_limit_reached = probe.dfs_limit_reached;
+                limits.node_visit_limit_reached = probe.node_visit_limit_reached;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<ResourceExhausted>()
+                    .is_some_and(|exhausted| {
+                        exhausted.resource == ResourceKind::StageMemory(MemoryClass::TargetGraphs)
+                    }) =>
+            {
+                limits.graph_buffer_limit_reached = true;
+            }
+            Err(error) => return Err(error),
+        }
+        result.length_diagnostics.long_path_search = Some(limits);
+    }
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_paths_budgeted(
+    graph: &StableDiGraph<DBNode, DBEdge>,
+    kmer_counts: &FilteredKmerCounts,
+    params: &PCRParams,
+    edge_preferences: Option<&BudgetMap<EdgeIndex, f64>>,
+    repeat_markers: &RepeatMarkers,
+    diagnostic_budget: Option<&mut WithheldDiagnosticBudget>,
+    buffer_budget: Option<&Arc<ResourceBudget>>,
+    long_path_search: Option<LongPathSearch>,
+) -> Result<PathSearchResult> {
     // A path of N nodes produces a sequence of (k-1) + (N-1) = N+k-2 bases
     // (first node contributes k-1 bases via its sub_kmer, each subsequent
     // node extends by one base). Inverting: N = seq_length - k + 2.
@@ -843,14 +997,20 @@ pub(super) fn search_assembly_paths_budgeted(
     // lower bound is re-checked in `generate_sequences_from_paths` against
     // the actual sequence length.
     //
-    // max_path_nodes is the authoritative upper bound — the DFS caps paths
-    // at this value and there is no secondary check downstream, so an
-    // off-by-one here directly rejects valid amplicons at the user's
-    // declared max-length.
+    // The assembly pass admits endpoints at both configured bounds. A
+    // diagnostic pass uses a separate window and records lengths only.
     let k = kmer_counts.get_k();
     let node_length_offset = k.saturating_sub(2);
-    let min_path_nodes = params.min_length.saturating_sub(node_length_offset).max(1);
-    let max_path_nodes = params.max_length.saturating_sub(node_length_offset).max(1);
+    let (min_length, max_length) =
+        long_path_search.map_or((params.min_length, params.max_length), |probe| {
+            (
+                params.max_length.saturating_add(1),
+                probe.max_sequence_length,
+            )
+        });
+    let min_path_nodes = min_length.saturating_sub(node_length_offset).max(1);
+    let max_path_nodes = max_length.saturating_sub(node_length_offset).max(1);
+    let mut remaining_probe_states = long_path_search.map(|probe| probe.max_states);
 
     let mut end_nodes = BudgetNodeSet::new(buffer_budget);
     for node in graph.node_indices().filter(|&node| graph[node].is_end) {
@@ -869,12 +1029,14 @@ pub(super) fn search_assembly_paths_budgeted(
         path_limit_reached: false,
         end_below_min_length: false,
         max_length_reached: false,
+        node_visit_limit_reached: false,
+        length_diagnostics: LengthDiagnostics::default(),
         withheld_path_diagnostics: None,
     };
     let mut diagnostic_collector = diagnostic_budget
         .map(|budget| ThresholdDiagnosticCollector::new(budget, params.max_node_visits));
 
-    for start in graph.node_indices().filter(|&node| graph[node].is_start) {
+    'starts: for start in graph.node_indices().filter(|&node| graph[node].is_start) {
         let mut paths_from_start = 0;
         let mut states_explored: usize = 0;
 
@@ -905,6 +1067,10 @@ pub(super) fn search_assembly_paths_budgeted(
         child_stack.push(children)?;
 
         loop {
+            if remaining_probe_states == Some(0) {
+                result.dfs_limit_reached = true;
+                break 'starts;
+            }
             if paths_from_start >= params.max_paths_per_pair {
                 result.path_limit_reached = true;
                 break;
@@ -918,9 +1084,13 @@ pub(super) fn search_assembly_paths_budgeted(
 
             if let Some((neighbor, edge_id, _score)) = child_stack[depth].pop() {
                 states_explored += 1;
+                if let Some(remaining) = remaining_probe_states.as_mut() {
+                    *remaining -= 1;
+                }
 
                 let current_visits = visit_counts.get(&neighbor).copied().unwrap_or(0);
                 if current_visits >= params.max_node_visits {
+                    result.node_visit_limit_reached = true;
                     if let Some(collector) = diagnostic_collector.as_mut() {
                         collector.record_node_visit_skip();
                     }
@@ -950,37 +1120,47 @@ pub(super) fn search_assembly_paths_budgeted(
                 let path_len = path.len();
 
                 // Check if we reached an end node with valid length
-                if end_nodes.contains(&neighbor) {
+                let reached_end = end_nodes.contains(&neighbor);
+                if reached_end {
                     if path_len >= min_path_nodes && path_len <= max_path_nodes {
-                        result.completed_candidate_path_count += 1;
-                        let withheld_by_self_loop = omitted_self_loop_nodes_in_path > 0;
-                        let withheld_by_scc = cyclic_scc_nodes_in_path > 0;
-                        let withheld_by_collision = retained_collision_edges_in_path > 0;
-                        if withheld_by_self_loop || withheld_by_scc || withheld_by_collision {
-                            result.withheld_candidate_path_count += 1;
-                            result.withheld_by_self_loop_node_count +=
-                                usize::from(withheld_by_self_loop);
-                            result.withheld_by_scc_node_count += usize::from(withheld_by_scc);
-                            result.withheld_by_collision_edge_count +=
-                                usize::from(withheld_by_collision);
-                            if let Some(collector) = diagnostic_collector.as_mut() {
-                                collector.observe_withheld_path(
-                                    graph,
-                                    &path,
-                                    k,
-                                    repeat_markers,
-                                    &visit_counts,
-                                    WithheldPathCauseCounts {
-                                        omitted_self_loop: omitted_self_loop_nodes_in_path,
-                                        cyclic_scc: cyclic_scc_nodes_in_path,
-                                        retained_collision: retained_collision_edges_in_path,
-                                    },
-                                )?;
-                            }
+                        if long_path_search.is_some() {
+                            observe_length(
+                                &mut result.length_diagnostics.above_max_length,
+                                path_len.saturating_add(node_length_offset),
+                                graph,
+                                &path,
+                            );
                         } else {
-                            result.paths.push(path.try_clone()?)?;
-                            result.eligible_candidate_path_count += 1;
-                            paths_from_start += 1;
+                            result.completed_candidate_path_count += 1;
+                            let withheld_by_self_loop = omitted_self_loop_nodes_in_path > 0;
+                            let withheld_by_scc = cyclic_scc_nodes_in_path > 0;
+                            let withheld_by_collision = retained_collision_edges_in_path > 0;
+                            if withheld_by_self_loop || withheld_by_scc || withheld_by_collision {
+                                result.withheld_candidate_path_count += 1;
+                                result.withheld_by_self_loop_node_count +=
+                                    usize::from(withheld_by_self_loop);
+                                result.withheld_by_scc_node_count += usize::from(withheld_by_scc);
+                                result.withheld_by_collision_edge_count +=
+                                    usize::from(withheld_by_collision);
+                                if let Some(collector) = diagnostic_collector.as_mut() {
+                                    collector.observe_withheld_path(
+                                        graph,
+                                        &path,
+                                        k,
+                                        repeat_markers,
+                                        &visit_counts,
+                                        WithheldPathCauseCounts {
+                                            omitted_self_loop: omitted_self_loop_nodes_in_path,
+                                            cyclic_scc: cyclic_scc_nodes_in_path,
+                                            retained_collision: retained_collision_edges_in_path,
+                                        },
+                                    )?;
+                                }
+                            } else {
+                                result.paths.push(path.try_clone()?)?;
+                                result.eligible_candidate_path_count += 1;
+                                paths_from_start += 1;
+                            }
                         }
                         omitted_self_loop_nodes_in_path -=
                             usize::from(neighbor_has_omitted_self_loop);
@@ -992,10 +1172,14 @@ pub(super) fn search_assembly_paths_budgeted(
                         path.pop();
                         continue;
                     }
-                    if path_len < min_path_nodes {
+                    if path_len < min_path_nodes && long_path_search.is_none() {
                         result.end_below_min_length = true;
-                    } else {
-                        result.max_length_reached = true;
+                        observe_length(
+                            &mut result.length_diagnostics.below_min_length,
+                            path_len.saturating_add(node_length_offset),
+                            graph,
+                            &path,
+                        );
                     }
                     if omitted_self_loop_nodes_in_path > 0
                         || cyclic_scc_nodes_in_path > 0
@@ -1008,6 +1192,9 @@ pub(super) fn search_assembly_paths_budgeted(
                 // Don't extend past max length
                 if path_len >= max_path_nodes {
                     result.max_length_reached = true;
+                    result
+                        .length_diagnostics
+                        .reached_max_length_without_end_primer += usize::from(!reached_end);
                     omitted_self_loop_nodes_in_path -= usize::from(neighbor_has_omitted_self_loop);
                     cyclic_scc_nodes_in_path -= usize::from(neighbor_is_in_cyclic_scc);
                     retained_collision_edges_in_path -= usize::from(edge_is_retained_collision);
@@ -2655,6 +2842,46 @@ mod tests {
         );
         assert!(too_long.paths.is_empty());
         assert!(too_long.max_length_reached);
+        assert_eq!(
+            too_long
+                .length_diagnostics
+                .above_max_length
+                .unwrap()
+                .longest,
+            LengthWitness {
+                sequence_length: 4,
+                min_kmer_count: 10
+            }
+        );
+    }
+
+    #[test]
+    fn long_path_probe_reports_a_separate_work_limit() {
+        let graph = sequence_graph("ACTGGAAGCT", 3);
+        let counts = crate::kmer::KmerCounts::new(&3);
+        let mut params = test_params(3, 4);
+        params.max_dfs_states = 4;
+        let result = search_assembly_paths(
+            &graph,
+            &counts.filtered_view(1),
+            &params,
+            None,
+            &RepeatMarkers::default(),
+            None,
+        );
+        assert!(result.paths.is_empty());
+        assert!(!result.dfs_limit_reached);
+        assert_eq!(
+            result
+                .length_diagnostics
+                .reached_max_length_without_end_primer,
+            1
+        );
+        assert!(result.length_diagnostics.above_max_length.is_none());
+        let probe = result.length_diagnostics.long_path_search.unwrap();
+        assert_eq!(probe.max_states, 4);
+        assert!(probe.state_limit_reached);
+        assert!(!probe.length_limit_reached);
     }
 
     #[test]

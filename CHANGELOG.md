@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report per-primer k-mer evidence in `stats.yaml` to distinguish missing
   matches, matches below the count cutoff, and supported primer matches
   without a connecting path (#183).
+- Report the lengths and k-mer support of observed out-of-range paths in
+  `stats.yaml`, along with length and work limits reached by the search (#184).
 
 ### Fixed
 

@@ -80,13 +80,18 @@ storage.
    100,000-read cnidaria fixture matched the selected-read digest, count
    fingerprint, and both FASTA files from v4.0.0. On a 300,000-read fixture,
    median PCR-stage time was 2.41 s with primer evidence and 2.49 s on the
-   preceding `dev` build.
-   [#183](https://github.com/caseywdunn/sharkmer/issues/183)
+   preceding `dev` build. Linux and macOS CI passed before merging into `dev`.
+   [#183](https://github.com/caseywdunn/sharkmer/issues/183) ·
+   [PR #191](https://github.com/caseywdunn/sharkmer/pull/191)
 4. **Explain length failures.** Report bounded length and support summaries
    for observed out-of-range paths that reach the end primer. Report a search
    that stops at its length or work limit separately. Gate — short and long
    completions have the correct direction of failure, truncated searches show
    their limit, and near-misses remain diagnostic entries.
+   **Gate met locally 2026-12-02.** The CLI fixtures distinguished 160 bp
+   and 400 bp completions and an incomplete diagnostic search. The 210 bp
+   boundary product matched v4.0.0. A 500,000-read archive control preserved
+   the count fingerprint and all 258 standard and warning FASTA records.
    [#184](https://github.com/caseywdunn/sharkmer/issues/184)
 5. **Reduce low-value warning output.** Use the completion diagnostics from
    #184 to distinguish repeat hypotheses that reach both primers from paths
