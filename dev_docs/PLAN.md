@@ -92,7 +92,9 @@ storage.
    and 400 bp completions and an incomplete diagnostic search. The 210 bp
    boundary product matched v4.0.0. A 500,000-read archive control preserved
    the count fingerprint and all 258 standard and warning FASTA records.
-   [#184](https://github.com/caseywdunn/sharkmer/issues/184)
+   Linux and macOS CI passed before merging into `dev`.
+   [#184](https://github.com/caseywdunn/sharkmer/issues/184) ·
+   [PR #192](https://github.com/caseywdunn/sharkmer/pull/192)
 5. **Reduce low-value warning output.** Use the completion diagnostics from
    #184 to distinguish repeat hypotheses that reach both primers from paths
    clipped at the length ceiling. Select a deterministic per-target cap from
@@ -104,7 +106,14 @@ storage.
    warnings, and changes to reference-supported warning-only recovery are
    reviewed before setting the default cap. Treat missing reference evidence
    as unassessed.
-   [#182](https://github.com/caseywdunn/sharkmer/issues/182)
+   **Gate met locally 2026-12-02.** The cap of eight reduced warning records
+   from 1,460 to 382 in 16 frozen runs. Standard FASTA, selected-read digests,
+   and count fingerprints matched v4.0.0. All four assessable lineage-span
+   matches and both archived dominant-warning markers were retained. One of
+   four unassessed targets had fewer candidates. All manifests validated.
+   Linux and macOS CI passed before merging into `dev`.
+   [#182](https://github.com/caseywdunn/sharkmer/issues/182) ·
+   [PR #194](https://github.com/caseywdunn/sharkmer/pull/194)
 6. **Make ENA downloads more reliable.** This can start independently. Default
    scheme-less ENA links to HTTPS. Reuse the HTTP client for bounded retries
    and resume only when the verified compressed-byte offset, range response,
@@ -126,6 +135,10 @@ storage.
    Gate — both modes emit identical FASTA and validate against their own
    manifests. Saved v4.0 fixtures still load, and the paired audit subset
    measures the savings.
+   **Gate met locally 2026-12-02.** Full and compact modes had identical
+   FASTA, selected-read digests, and count fingerprints in four frozen
+   archive runs. Both modes and the saved v4.0 manifests validated. Compact
+   stats totaled 315,238 bytes versus 4,526,348 bytes in full mode, a 93% reduction.
    [#185 default decision](https://github.com/caseywdunn/sharkmer/issues/185#issuecomment-7176535353)
 8. **Validate and ship the eukaryote panel.** Compare the skimaudit v0.3
    candidate with the v0.2 benchmark after #182–#184 and #186. Test

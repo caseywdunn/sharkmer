@@ -578,11 +578,12 @@ def _validate_stats_manifest(
     if benchmark_scope == "counting-only" and pcr_results:
         raise ValueError("Counting-only run unexpectedly reported PCR results")
     combined = uncertain.combined_output(stats)
+    mode = uncertain.stats_mode(stats)
     output_files = []
     for entry in pcr_results:
         if combined:
             filename = uncertain.validate_combined_metadata(
-                entry, sample_prefix, stats["product_output_schema_version"]
+                entry, sample_prefix, stats["product_output_schema_version"], mode=mode
             )
             if filename:
                 output_files.append(filename)
@@ -603,6 +604,7 @@ def _validate_stats_manifest(
 
 def _validate_output_manifest(stats: dict, sample_prefix: str, output_dir: Path) -> dict | None:
     combined = uncertain.combined_output(stats)
+    mode = uncertain.stats_mode(stats)
     manifest_name = f"{sample_prefix}.manifest.yaml"
     manifest_path = output_dir / manifest_name
     version = re.match(r"(\d+)\.(\d+)", str(stats.get("sharkmer_version", "")))
@@ -636,7 +638,7 @@ def _validate_output_manifest(stats: dict, sample_prefix: str, output_dir: Path)
     for entry in stats.get("pcr_results", []):
         if combined:
             output_file = uncertain.validate_combined_metadata(
-                entry, sample_prefix, stats["product_output_schema_version"]
+                entry, sample_prefix, stats["product_output_schema_version"], mode=mode
             )
             if output_file is not None:
                 if output_file in expected_files:
@@ -698,6 +700,7 @@ def _validate_output_manifest(stats: dict, sample_prefix: str, output_dir: Path)
             output_dir,
             combined=combined,
             schema_version=stats.get("product_output_schema_version", 1),
+            mode=mode,
         )
     return manifest
 

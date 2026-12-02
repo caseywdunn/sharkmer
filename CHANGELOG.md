@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report the lengths and k-mer support of observed out-of-range paths in
   `stats.yaml`, along with length and work limits reached by the search (#184).
 
+### Changed
+
+- Write compact `stats.yaml` by default. Use `--stats full` for detailed
+  diagnostics and scripts that used the v4.0 stats fields (#185).
+- Emit up to eight distinct warning sequences per target alongside standard
+  products. Rank candidates by k-mer support and report how many the cap
+  withheld in `stats.yaml` (#182).
+
 ### Fixed
 
 - Use HTTPS for scheme-less ENA file links and retry transient FASTQ download

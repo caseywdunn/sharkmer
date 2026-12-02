@@ -10,9 +10,40 @@ use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use log::{info, warn};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 pub(crate) mod yaml;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StatsMode {
+    Compact,
+    Full,
+}
+
+struct ThresholdStats {
+    entries: BudgetVec<pcr::PcrThresholdDiagnostic>,
+    mode: StatsMode,
+}
+
+impl ThresholdStats {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Serialize for ThresholdStats {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.mode {
+            StatsMode::Full => self.entries.serialize(serializer),
+            StatsMode::Compact => serializer.collect_seq(
+                self.entries
+                    .iter()
+                    .map(pcr::PcrThresholdDiagnostic::compact_summary),
+            ),
+        }
+    }
+}
 
 /// Requested and effective per-target node limits for this run.
 #[derive(Serialize)]
@@ -68,10 +99,22 @@ pub(crate) struct PcrGeneResult {
     pub(crate) failure_reason: Option<BudgetString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) primer_kmer_evidence: Option<pcr::PrimerEvidence>,
-    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
-    pub(crate) threshold_diagnostics: BudgetVec<pcr::PcrThresholdDiagnostic>,
+    #[serde(skip_serializing_if = "ThresholdStats::is_empty")]
+    threshold_diagnostics: ThresholdStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uncertain_products: Option<UncertainProductOutput>,
+}
+
+impl PcrGeneResult {
+    pub(crate) fn compact_stats(&mut self) {
+        self.threshold_diagnostics.mode = StatsMode::Compact;
+        for threshold in self.threshold_diagnostics.entries.iter_mut() {
+            threshold.withheld_path_diagnostics = None;
+        }
+        if let Some(uncertain) = &mut self.uncertain_products {
+            uncertain.assessment.compact_stats();
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -168,6 +211,7 @@ pub(crate) struct RunStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_replay: Option<crate::replay::ReplaySummary>,
     pub(crate) sharkmer_version: &'static str,
+    pub(crate) stats_mode: StatsMode,
     pub(crate) command: BudgetString,
     pub(crate) sample: BudgetString,
     pub(crate) run_id: BudgetString,
@@ -443,7 +487,10 @@ pub(crate) fn run_pcr(
             output_file,
             failure_reason,
             primer_kmer_evidence,
-            threshold_diagnostics,
+            threshold_diagnostics: ThresholdStats {
+                entries: threshold_diagnostics,
+                mode: StatsMode::Full,
+            },
             uncertain_products,
         })?;
     }

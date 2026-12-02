@@ -121,6 +121,14 @@ The `--max-reads 1000000` argument indicates that the first million reads (indiv
 
 This analysis will generate one fasta file for each primer pair, named `{sample}_{gene}.fasta` (e.g., `Stenogorgia_casta_18S.fasta`). If no product was found, the fasta file is not generated. The fasta file can contain more than one sequence when multiple products are found. A YAML stats file (`{sample}.stats.yaml`) is also produced with run statistics, per-gene PCR results, and bounded diagnostics for each attempted coverage threshold. Threshold diagnostics record connectivity and search-limit observations, repeat-marker cause counts, and eligible or withheld complete candidate counts without serializing graph identifiers. A reached search quota records why enumeration stopped; it does not prove that another valid path exists beyond the quota.
 
+Sharkmer writes compact stats by default. Both `--stats compact` and
+`--stats full` report run and target summaries, product IDs and lengths,
+warning causes and hashes, and output manifest information. Compact stats
+omit detailed threshold and warning-source records and the duplicate copy
+of each warning sequence. Use `--stats full` for detailed diagnostics or
+scripts that read those fields from v4.0 stats. `stats_mode` identifies the
+selected format. FASTA is identical in both modes for the same analysis.
+
 `read_provenance` in the stats groups selected reads by instrument, run,
 flowcell, lane, and index when the original Illumina names provide them. It
 reports the format observed in the first read from each input that supplied
@@ -189,8 +197,11 @@ Stats count all delivered records in `n_products` and report separate
 `n_standard_products` (without warnings) and `n_uncertain_products` (with
 warnings) counts. These stats names are retained for compatibility. A target
 with only warning-bearing hypotheses has status `uncertain` and a normal
-output FASTA. The `uncertain_products` field preserves sequence hashes,
-warning causes, source paths, thresholds, and search/retention limits.
+output FASTA. Sharkmer emits up to eight distinct warning sequences per target.
+It ranks each sequence by the highest minimum edge k-mer count across its
+source paths and breaks ties by sequence. The `uncertain_products` field
+reports the limit, any sequences withheld by it, sequence hashes, warning
+causes, source paths, thresholds, and search limits.
 Its `marker_detail=complete` sources retain diagnostic identities and positions;
 `summary_only` sources retain cause counts while reporting omitted detail.
 Search and retention limits are reported for each target in stats and terminal
@@ -201,7 +212,8 @@ does not enumerate every repeat alternative. See
 
 For developer investigation, the hidden opt-in `--diagnose-withheld-paths` flag
 adds bounded current-run withheld sequences and sequence-relative marker
-positions to the YAML stats. It shares the default output's collection budget
+positions to the YAML stats. It selects full stats when `--stats` is omitted.
+It shares the default output's collection budget
 when uncertainty is emitted. With `--no-emit-uncertain`, it retains the original
 diagnostic limits and format. See
 [bounded withheld-path diagnostics](dev_docs/WITHHELD_PATH_DIAGNOSTICS.md).

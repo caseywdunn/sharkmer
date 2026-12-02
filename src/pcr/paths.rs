@@ -97,6 +97,13 @@ pub(super) struct LengthWitness {
     pub(super) min_kmer_count: u64,
 }
 
+fn min_edge_count(graph: &StableDiGraph<DBNode, DBEdge>, path: &[PathStep]) -> u64 {
+    path.iter()
+        .filter_map(|&(_, edge)| edge.map(|edge| graph[edge].count))
+        .min()
+        .unwrap_or_default()
+}
+
 fn observe_length(
     lengths: &mut Option<ObservedLengths>,
     sequence_length: usize,
@@ -106,11 +113,7 @@ fn observe_length(
     let witness = || LengthWitness {
         sequence_length,
         // An end is observed only after following at least one edge.
-        min_kmer_count: path
-            .iter()
-            .filter_map(|&(_, edge)| edge.map(|edge| graph[edge].count))
-            .min()
-            .unwrap_or_default(),
+        min_kmer_count: min_edge_count(graph, path),
     };
     if let Some(lengths) = lengths {
         lengths.completed_paths += 1;
@@ -440,6 +443,7 @@ impl<'a> ThresholdDiagnosticCollector<'a> {
             oriented_sequence,
             sequence_sha256,
             sequence_length,
+            min_kmer_count: min_edge_count(graph, path),
             node_visit_limit: self.payload.node_visit_limit,
             max_observed_node_visits,
             omitted_self_loop_marker_occurrences: cause_counts.omitted_self_loop,
@@ -555,6 +559,7 @@ impl<'a> ThresholdDiagnosticCollector<'a> {
             oriented_sequence,
             sequence_sha256,
             sequence_length,
+            min_kmer_count: min_edge_count(graph, path),
             node_visit_limit: self.payload.node_visit_limit,
             max_observed_node_visits,
             omitted_self_loop_marker_occurrences: cause_counts.omitted_self_loop,

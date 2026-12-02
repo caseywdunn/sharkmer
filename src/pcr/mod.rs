@@ -455,6 +455,7 @@ pub(crate) struct WithheldPathRecord {
     pub(crate) oriented_sequence: BudgetString,
     pub(crate) sequence_sha256: BudgetString,
     pub(crate) sequence_length: usize,
+    pub(crate) min_kmer_count: u64,
     pub(crate) node_visit_limit: usize,
     pub(crate) max_observed_node_visits: usize,
     pub(crate) omitted_self_loop_marker_occurrences: usize,
@@ -512,6 +513,7 @@ impl TryClone for WithheldPathRecord {
             oriented_sequence: TryClone::try_clone(&self.oriented_sequence)?,
             sequence_sha256: TryClone::try_clone(&self.sequence_sha256)?,
             sequence_length: TryClone::try_clone(&self.sequence_length)?,
+            min_kmer_count: self.min_kmer_count,
             node_visit_limit: TryClone::try_clone(&self.node_visit_limit)?,
             max_observed_node_visits: TryClone::try_clone(&self.max_observed_node_visits)?,
             omitted_self_loop_marker_occurrences: TryClone::try_clone(
@@ -668,6 +670,51 @@ pub struct PcrThresholdDiagnostic {
     pub failure_reason: Option<BudgetString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) withheld_path_diagnostics: Option<WithheldPathDiagnostics>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ThresholdSummary<'a> {
+    threshold: u64,
+    connectivity_found: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    path_search_evaluated: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    node_budget_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_budget_extension: Option<graph::NodeBudgetExtension>,
+    #[serde(skip_serializing_if = "is_false")]
+    dfs_limit_reached: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    path_quota_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_diagnostics: Option<paths::LengthDiagnostics>,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    completed_candidate_paths: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    withheld_candidate_paths: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    generated_products: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<&'a str>,
+}
+
+impl PcrThresholdDiagnostic {
+    pub(crate) fn compact_summary(&self) -> ThresholdSummary<'_> {
+        ThresholdSummary {
+            threshold: self.threshold,
+            connectivity_found: self.connectivity_found,
+            path_search_evaluated: self.path_search_evaluated,
+            node_budget_reached: self.node_budget_reached,
+            node_budget_extension: self.node_budget_extension,
+            dfs_limit_reached: self.dfs_limit_reached,
+            path_quota_reached: self.path_quota_reached,
+            length_diagnostics: self.length_diagnostics,
+            completed_candidate_paths: self.completed_candidate_paths,
+            withheld_candidate_paths: self.withheld_candidate_paths,
+            generated_products: self.generated_products,
+            failure_reason: self.failure_reason.as_deref(),
+        }
+    }
 }
 
 fn partition_cap(total: usize, gene_index: usize, gene_count: usize) -> usize {
