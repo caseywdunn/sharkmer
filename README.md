@@ -131,6 +131,15 @@ contribute to `n_reads_unparsed`. The summary keeps up to 64 input formats
 and 64 groups. Reads in omitted groups contribute to `other` and set `truncated`.
 Use `--no-read-provenance` to skip collection and omit the header example.
 
+Each target's `primer_kmer_evidence` reports `distinct_kmers`, `total_count`,
+`max_count`, and `kmers_at_or_above_min_count` for the `forward` and `reverse`
+primers, using the target's `min_count`. It counts each k-mer once per primer
+across both strands, including matches below the cutoff and matches at all
+allowed mismatch levels. The assembly seed limit does not cap these counts.
+The summary is omitted when primer evidence is unavailable. Use it to tell
+whether Sharkmer found no matching k-mers, found matches only below the
+cutoff, or found supported primer matches without a connecting path.
+
 Each FASTA header names the `sample` and `target`, gives a `sequence_index`,
 and reports the emitted base count as `sequence_length`. The target can be a
 spacer or a region spanning genes. The index numbers sequences within the

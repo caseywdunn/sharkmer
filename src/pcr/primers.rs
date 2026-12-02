@@ -4,6 +4,7 @@ use super::memory::buffers::{BudgetSet, BudgetVec};
 use crate::kmer::budget::ResourceBudget;
 use anyhow::{Context, Result, bail, ensure};
 use log::debug;
+use serde::Serialize;
 #[cfg(test)]
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -737,6 +738,70 @@ fn get_primer_kmers_reference(
 struct EncodedPrimerLevels {
     length: usize,
     levels: BudgetVec<BudgetSet<u64>>,
+    evidence_matcher: PrimerEvidenceMatcher,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PrimerEvidence {
+    pub(super) min_count: u32,
+    pub(super) forward: DirectionalPrimerEvidence,
+    pub(super) reverse: DirectionalPrimerEvidence,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct DirectionalPrimerEvidence {
+    pub(super) distinct_kmers: u64,
+    pub(super) total_count: u64,
+    pub(super) max_count: u64,
+    pub(super) kmers_at_or_above_min_count: u64,
+}
+
+impl DirectionalPrimerEvidence {
+    fn observe(&mut self, count: u64, minimum: u64) -> Result<()> {
+        self.distinct_kmers += 1;
+        self.total_count = self
+            .total_count
+            .checked_add(count)
+            .context("Primer k-mer total count overflow")?;
+        self.max_count = self.max_count.max(count);
+        self.kmers_at_or_above_min_count += u64::from(count >= minimum);
+        Ok(())
+    }
+
+    pub(super) fn missing_seed_reason(&self) -> &'static str {
+        if self.distinct_kmers == 0 {
+            "not found"
+        } else if self.kmers_at_or_above_min_count == 0 {
+            "k-mers found only below min-count"
+        } else {
+            "seed limit is zero"
+        }
+    }
+}
+
+/// One bit per two-bit base position. Each mask marks where a given base is
+/// allowed by the trimmed primer's IUPAC code in the indicated orientation.
+struct PrimerEvidenceMatcher {
+    positions: u64,
+    prefix: [u64; 4],
+    reverse_suffix: [u64; 4],
+    mismatches: u32,
+}
+
+impl PrimerEvidenceMatcher {
+    fn admits(&self, kmer_end: u64, allowed: &[u64; 4]) -> bool {
+        let lo = kmer_end;
+        let hi = kmer_end >> 1;
+        let matching = (!hi & !lo & allowed[0])
+            | (!hi & lo & allowed[1])
+            | (hi & !lo & allowed[2])
+            | (hi & lo & allowed[3]);
+        (self.positions & !matching).count_ones() <= self.mismatches
+    }
+
+    fn matches(&self, key: u64, prefix_shift: usize) -> bool {
+        self.admits(key >> prefix_shift, &self.prefix) || self.admits(key, &self.reverse_suffix)
+    }
 }
 
 fn allowed_bases(nucleotide: u8) -> Result<u8> {
@@ -793,8 +858,22 @@ fn encoded_primer_levels(
     }
     let mut exact = BudgetSet::new(budget);
     exact.insert(0u64)?;
-    for nucleotide in plan.primer.bytes() {
+    let length = plan.primer.len();
+    let mut evidence_matcher = PrimerEvidenceMatcher {
+        positions: 0,
+        prefix: [0; 4],
+        reverse_suffix: [0; 4],
+        mismatches: u32::try_from(plan.mismatches)?,
+    };
+    for (position, nucleotide) in plan.primer.bytes().enumerate() {
         let mask = allowed_bases(nucleotide)?;
+        evidence_matcher.positions = (evidence_matcher.positions << 2) | 1;
+        for base in 0..4 {
+            if mask & (1 << base) != 0 {
+                evidence_matcher.prefix[base] |= 1 << (2 * (length - position - 1));
+                evidence_matcher.reverse_suffix[3 - base] |= 1 << (2 * position);
+            }
+        }
         let mut next = BudgetSet::new(budget);
         for &prefix in exact.iter() {
             for base in 0..4u64 {
@@ -838,17 +917,19 @@ fn encoded_primer_levels(
         levels.len()
     );
     Ok(EncodedPrimerLevels {
-        length: plan.primer.len(),
+        length,
         levels,
+        evidence_matcher,
     })
 }
 
 fn visit_encoded_oligos(
-    variants: &BudgetSet<u64>,
+    seed_variants: Option<&BudgetSet<u64>>,
     length: usize,
     counts: &FilteredKmerCounts,
     minimum: u32,
     budget: Option<&Arc<ResourceBudget>>,
+    mut evidence: Option<(&PrimerEvidenceMatcher, &mut DirectionalPrimerEvidence)>,
     mut visit: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<()> {
     let k = counts.get_k();
@@ -857,15 +938,27 @@ fn visit_encoded_oligos(
         "Invalid encoded primer width {length} for k={k}"
     );
     let mut reverse = BudgetSet::new(budget);
-    for variant in variants.iter() {
-        reverse.insert(crate::kmer::revcomp_kmer(variant, &length))?;
+    if let Some(variants) = seed_variants {
+        for variant in variants.iter() {
+            reverse.insert(crate::kmer::revcomp_kmer(variant, &length))?;
+        }
     }
     let shift = 2 * (k - length);
     let rc_mask = (1u64 << (2 * length)) - 1;
+    let minimum = u64::from(minimum);
     // Preserve canonical-first orientation preference and the target's own
     // count cutoff; the global filtered-view threshold must not select seeds.
     counts.visit_unfiltered(&mut |key, count| {
-        if count >= u64::from(minimum) {
+        // The first scan can count evidence across all mismatch levels. Each
+        // canonical key is observed once, even when both orientations match.
+        if let Some((matcher, summary)) = evidence.as_mut()
+            && matcher.matches(key, shift)
+        {
+            summary.observe(count, minimum)?;
+        }
+        if let Some(variants) = seed_variants
+            && count >= minimum
+        {
             if variants.contains(&(key >> shift)) {
                 visit(key, count)?;
             } else if reverse.contains(&(key & rc_mask)) {
@@ -934,10 +1027,11 @@ fn discover_encoded_rounds(
     counts: &FilteredKmerCounts,
     params: &PCRParams,
     budget: Option<&Arc<ResourceBudget>>,
-) -> Result<PrimerKmers> {
+) -> Result<(PrimerKmers, DirectionalPrimerEvidence)> {
     let mut result = PrimerKmers::with_budget(&counts.get_k(), budget)?;
+    let mut evidence = DirectionalPrimerEvidence::default();
     for (mismatch_level, variants) in levels.levels.iter().enumerate() {
-        if result.len() >= params.max_primer_kmers {
+        if mismatch_level > 0 && result.len() >= params.max_primer_kmers {
             break;
         }
         if variants.is_empty() {
@@ -947,11 +1041,12 @@ fn discover_encoded_rounds(
         let mut entries = BudgetVec::new(budget);
         let mut new_count = 0u64;
         visit_encoded_oligos(
-            variants,
+            (remaining > 0).then_some(variants),
             levels.length,
             counts,
             params.min_count,
             budget,
+            (mismatch_level == 0).then_some((&levels.evidence_matcher, &mut evidence)),
             |key, count| {
                 if result.get(&key).is_none() {
                     new_count = new_count
@@ -988,7 +1083,7 @@ fn discover_encoded_rounds(
             );
         }
     }
-    Ok(result)
+    Ok((result, evidence))
 }
 
 /// Discover the same directional candidates under the active target ceiling.
@@ -996,7 +1091,7 @@ pub(super) fn get_primer_kmers(
     params: &PCRParams,
     counts: &FilteredKmerCounts,
     budget: Option<&Arc<ResourceBudget>>,
-) -> Result<(PrimerKmers, PrimerKmers)> {
+) -> Result<(PrimerKmers, PrimerKmers, PrimerEvidence)> {
     let forward_levels =
         encoded_primer_levels(params, PrimerDirection::Forward, counts.get_k(), budget)?;
     let reverse_levels =
@@ -1005,14 +1100,24 @@ pub(super) fn get_primer_kmers(
         params.gene_name,
         "Searching kmers that contain the forward primer variants"
     );
-    let forward = discover_encoded_rounds(&forward_levels, counts, params, budget)?;
+    let (forward, forward_evidence) =
+        discover_encoded_rounds(&forward_levels, counts, params, budget)?;
     drop(forward_levels);
     gene_info!(
         params.gene_name,
         "Searching kmers that contain the reverse primer variants"
     );
-    let reverse = discover_encoded_rounds(&reverse_levels, counts, params, budget)?;
-    Ok((forward, reverse))
+    let (reverse, reverse_evidence) =
+        discover_encoded_rounds(&reverse_levels, counts, params, budget)?;
+    Ok((
+        forward,
+        reverse,
+        PrimerEvidence {
+            min_count: params.min_count,
+            forward: forward_evidence,
+            reverse: reverse_evidence,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1064,6 +1169,20 @@ mod tests {
                             "{primer}/{mismatches}"
                         );
                     }
+                    for prefix in 0..16 {
+                        for suffix in 0..16 {
+                            let reverse = crate::kmer::revcomp_kmer(&suffix, &2);
+                            let expected = actual.levels.iter().any(|variants| {
+                                variants.contains(&prefix) || variants.contains(&reverse)
+                            });
+                            let key = (prefix << 6) | suffix;
+                            assert_eq!(
+                                actual.evidence_matcher.matches(key, 6),
+                                expected,
+                                "{primer}/{mismatches}/{key}"
+                            );
+                        }
+                    }
                     drop(actual);
                     assert_eq!(budget.snapshot().reserved_memory_bytes, 0);
                 }
@@ -1101,7 +1220,7 @@ mod tests {
         let budget = primer_budget(2 << 20);
         for primer in ["AAC", "AAR", "NCA", "YGT", "NNN"] {
             for mismatches in 0..=2 {
-                for cap in [1, 2, 7, 64, 1024] {
+                for cap in [0, 1, 2, 7, 64, 1024] {
                     for minimum in [1, 8] {
                         let mut params = primer_params(primer, mismatches);
                         params.max_primer_kmers = cap;
@@ -1195,6 +1314,14 @@ mod tests {
         let actual = get_primer_kmers(&params, &counts.filtered_view(1), Some(&budget)).unwrap();
         assert_eq!(actual.0.len(), 2);
         assert_eq!(actual.1.len(), 2);
+        let evidence = DirectionalPrimerEvidence {
+            distinct_kmers: 512,
+            total_count: 1024,
+            max_count: 2,
+            kmers_at_or_above_min_count: 512,
+        };
+        assert_eq!(actual.2.forward, evidence);
+        assert_eq!(actual.2.reverse, evidence);
         assert_eq!(
             actual
                 .0

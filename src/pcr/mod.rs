@@ -36,6 +36,7 @@ mod distance;
 mod graph;
 mod paths;
 mod primers;
+pub(crate) use primers::PrimerEvidence;
 mod pruning;
 #[cfg(test)]
 mod repeat_tests;
@@ -363,6 +364,7 @@ pub struct PcrOutcome {
         crate::kmer::budget::collections::BudgetVec<SequenceAnnotation>,
     /// Short description of why no product was found (None if successful)
     pub failure_reason: Option<BudgetString>,
+    pub(crate) primer_kmer_evidence: Option<PrimerEvidence>,
     pub threshold_diagnostics: BudgetVec<PcrThresholdDiagnostic>,
     pub(crate) uncertain_products: Option<UncertainProducts>,
 }
@@ -383,6 +385,7 @@ impl PcrOutcome {
                 result_budget,
                 MemoryClass::RetainedResults,
             )?),
+            primer_kmer_evidence: None,
             threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
             uncertain_products: emit_uncertain.then(|| {
                 UncertainProducts::empty(inclusive_sequence_limits(limits), result_budget)
@@ -1226,33 +1229,42 @@ pub(crate) fn do_pcr_with_graph_budget(
     }
 
     gene_info!(params.gene_name, "Preprocessing primers");
-    let (forward_primer_kmers, reverse_primer_kmers) =
+    let (forward_primer_kmers, reverse_primer_kmers, primer_kmer_evidence) =
         primers::get_primer_kmers(params, kmer_counts, graph_budget)?;
 
-    let fwd_missing = forward_primer_kmers.is_empty();
-    let rev_missing = reverse_primer_kmers.is_empty();
-    if fwd_missing || rev_missing {
-        let which = match (fwd_missing, rev_missing) {
-            (true, true) => "forward and reverse primers",
-            (true, false) => "forward primer",
-            (false, true) => "reverse primer",
-            _ => unreachable!(),
+    if forward_primer_kmers.is_empty() || reverse_primer_kmers.is_empty() {
+        let forward = forward_primer_kmers
+            .is_empty()
+            .then(|| primer_kmer_evidence.forward.missing_seed_reason());
+        let reverse = reverse_primer_kmers
+            .is_empty()
+            .then(|| primer_kmer_evidence.reverse.missing_seed_reason());
+        let failed = |reason| {
+            PcrOutcome::failed(
+                reason,
+                params.emit_uncertain,
+                withheld_diagnostic_limits,
+                result_budget,
+            )
         };
+        let mut outcome = match (forward, reverse) {
+            (Some(fwd), Some(rev)) if fwd == rev => {
+                failed(format_args!("forward and reverse primers {fwd}"))
+            }
+            (Some(fwd), Some(rev)) => {
+                failed(format_args!("forward primer {fwd}, reverse primer {rev}"))
+            }
+            (Some(fwd), None) => failed(format_args!("forward primer {fwd}")),
+            (None, Some(rev)) => failed(format_args!("reverse primer {rev}")),
+            (None, None) => unreachable!("At least one primer is missing seeds"),
+        }?;
         gene_info!(
             params.gene_name,
-            "Binding sites were not found for the {}. Abandoning PCR.",
-            which
+            "Primer seed selection stopped because {}.",
+            outcome.failure_reason.as_deref().unwrap_or_default()
         );
-        gene_info!(
-            params.gene_name,
-            "Suggested actions: optimize primer sequence, or increase the number of reads."
-        );
-        return PcrOutcome::failed(
-            format_args!("{} not found", which),
-            params.emit_uncertain,
-            withheld_diagnostic_limits,
-            result_budget,
-        );
+        outcome.primer_kmer_evidence = Some(primer_kmer_evidence);
+        return Ok(outcome);
     }
 
     // Log forward primer kmers for diagnostics
@@ -1571,6 +1583,7 @@ pub(crate) fn do_pcr_with_graph_budget(
             records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
             sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
             failure_reason,
+            primer_kmer_evidence: Some(primer_kmer_evidence),
             threshold_diagnostics,
             uncertain_products,
         });
@@ -1635,6 +1648,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         records,
         sequence_annotations,
         failure_reason: None,
+        primer_kmer_evidence: Some(primer_kmer_evidence),
         threshold_diagnostics,
         uncertain_products,
     })
@@ -2482,7 +2496,7 @@ mod tests {
 
         let filtered = kmer_counts.filtered_view(1);
 
-        let (forward_primer_kmers, reverse_primer_kmers) =
+        let (forward_primer_kmers, reverse_primer_kmers, _) =
             primers::get_primer_kmers(&params, &filtered, None).unwrap();
 
         assert_eq!(forward_primer_kmers.len(), 1);
