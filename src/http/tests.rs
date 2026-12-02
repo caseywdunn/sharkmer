@@ -51,10 +51,61 @@ fn serve(responses: Vec<(u16, &'static str, Vec<u8>)>) -> (String, std::thread::
 pub(super) fn serve_owned(
     responses: Vec<(u16, String, Vec<u8>)>,
 ) -> (String, std::thread::JoinHandle<()>) {
+    serve_test_responses(
+        responses
+            .into_iter()
+            .map(|(status, headers, body)| TestResponse {
+                status,
+                headers,
+                declared_length: body.len(),
+                body,
+                expected_resume: None,
+            })
+            .collect(),
+    )
+}
+
+pub(crate) struct TestResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: String,
+    pub(crate) declared_length: usize,
+    pub(crate) body: Vec<u8>,
+    pub(crate) expected_resume: Option<usize>,
+}
+
+impl TestResponse {
+    pub(crate) fn ena_file(bytes: &[u8], sent: usize) -> Self {
+        Self {
+            status: 200,
+            headers: "ETag: \"ena-fixture\"\r\n".to_owned(),
+            declared_length: bytes.len(),
+            body: bytes[..sent].to_vec(),
+            expected_resume: None,
+        }
+    }
+
+    pub(crate) fn ena_resume(bytes: &[u8], offset: usize) -> Self {
+        Self {
+            status: 206,
+            headers: format!(
+                "ETag: \"ena-fixture\"\r\nContent-Range: bytes {offset}-{}/{}\r\n",
+                bytes.len() - 1,
+                bytes.len()
+            ),
+            declared_length: bytes.len() - offset,
+            body: bytes[offset..].to_vec(),
+            expected_resume: Some(offset),
+        }
+    }
+}
+
+pub(crate) fn serve_test_responses(
+    responses: Vec<TestResponse>,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/reads", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for (status, headers, body) in responses {
+        for response in responses {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -63,20 +114,68 @@ pub(super) fn serve_owned(
                 .set_write_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
             let mut request = io::BufReader::new(stream.try_clone().unwrap());
+            let mut received_headers = Vec::new();
             loop {
                 let mut line = String::new();
                 assert!(request.read_line(&mut line).unwrap() > 0);
                 if line == "\r\n" {
                     break;
                 }
+                received_headers.push(line.to_ascii_lowercase());
             }
-            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n", body.len()).unwrap();
+            if let Some(offset) = response.expected_resume {
+                assert!(received_headers.contains(&format!("range: bytes={offset}-\r\n")));
+                assert!(
+                    received_headers
+                        .iter()
+                        .any(|header| header == "if-range: \"ena-fixture\"\r\n")
+                );
+                assert!(
+                    received_headers
+                        .iter()
+                        .any(|header| header == "accept-encoding: identity\r\n")
+                );
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {} Test\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+                response.status, response.declared_length, response.headers
+            )
+            .unwrap();
             // Refusal or a malformed eager header can close the connection
             // before all bytes are sent; these fixtures intentionally allow it.
-            let _ = stream.write_all(&body);
+            let _ = stream.write_all(&response.body);
         }
     });
     (url, server)
+}
+
+#[test]
+fn ena_resume_rejects_wrong_ranges_changed_identity_and_full_responses() {
+    let bytes = b"original file bytes";
+    let offset = 6;
+    for defect in ["range", "etag", "status"] {
+        let mut resumed = TestResponse::ena_resume(bytes, offset);
+        match defect {
+            "range" => resumed.headers = resumed.headers.replace("bytes 6-", "bytes 7-"),
+            "etag" => resumed.headers = resumed.headers.replace("ena-fixture", "different"),
+            _ => resumed.status = 200,
+        }
+        let (url, server) =
+            serve_test_responses(vec![TestResponse::ena_file(bytes, offset), resumed]);
+        let mut stats = EnaDownloadStats::default();
+        let mut output = Vec::new();
+        let mut reader = EnaDownload::open(&url, &mut stats).unwrap();
+        let error = reader.read_to_end(&mut output).unwrap_err();
+        drop(reader);
+        assert!(error.to_string().contains("ENA"), "{error}");
+        assert_eq!(output, &bytes[..offset]);
+        assert_eq!(
+            serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+            Some(1)
+        );
+        server.join().unwrap();
+    }
 }
 
 #[test]

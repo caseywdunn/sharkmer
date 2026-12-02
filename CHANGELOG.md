@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Use HTTPS for scheme-less ENA file links and retry transient FASTQ download
+  failures. Resume when the server verifies the file and byte range, and
+  report retries and bytes read in `stats.yaml` (#188).
 - Fit the requested sPCR node budget to the per-target graph allowance and
   report the requested and effective limits. If a target runs out of graph
   memory, other targets continue (#186).

@@ -221,6 +221,8 @@ pub(crate) struct RunStats {
     pub(crate) product_output_layout: &'static str,
     pub(crate) input_source: InputSourceStats,
     pub(crate) read_provenance: crate::io::ReadProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ena_download: Option<crate::http::EnaDownloadStats>,
     pub(crate) kmer_length: usize,
     pub(crate) chunks: usize,
     pub(crate) n_reads_read: u64,

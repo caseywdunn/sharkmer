@@ -104,6 +104,117 @@ fn entries(counter: DirectCounter) -> (BTreeMap<u64, u64>, [u8; 32]) {
 }
 
 #[test]
+fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cache() {
+    use crate::http::tests::{TestResponse, serve_test_responses};
+    use clap::Parser;
+    use std::io::Write;
+
+    let sequence = "ACGAGGACACAAACGCTCTAACTCCCATGATGGGTAGATATTCCCCTGTACAATTCTGCCGTACAGCGT";
+    let reverse = String::from_utf8(bio::alphabets::dna::revcomp(
+        &sequence.as_bytes()[sequence.len() - 15..],
+    ))
+    .unwrap();
+    let target = crate::cli::parse_pcr_primers_string(&format!(
+        "name=target,forward={},reverse={reverse},trim=15,mismatches=0,min-length={},max-length={}",
+        &sequence[..15],
+        sequence.len(),
+        sequence.len(),
+    ))
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let cache = crate::cache::CacheConfig::new(Some(&directory.path().join("cache"))).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    for index in 0..6 {
+        gzip.write_all(record(&format!("read-{index}"), sequence).as_bytes())
+            .unwrap();
+    }
+    let bytes = gzip.finish().unwrap();
+    let offset = bytes.len() / 2;
+    let (url, server) = serve_test_responses(vec![
+        TestResponse::ena_file(&bytes, bytes.len()),
+        TestResponse::ena_file(&bytes, offset),
+        TestResponse::ena_resume(&bytes, offset),
+        TestResponse::ena_file(&bytes, offset),
+        TestResponse::ena_resume(&bytes, offset),
+    ]);
+    let temp = directory.path().to_str().unwrap();
+    let args = crate::cli::Args::parse_from([
+        "sharkmer",
+        "--ena",
+        "cached-metadata",
+        "-s",
+        "fixture",
+        "-k",
+        "19",
+        "-t",
+        "1",
+        "--count-temp-dir",
+        temp,
+    ]);
+    let mut baseline = None;
+    for (cache, retries) in [
+        (None, Some(0)),
+        (None, Some(1)),
+        (Some(&cache), Some(1)),
+        (Some(&cache), None),
+    ] {
+        let prepared = prepare_ingestion(&args).unwrap();
+        let metadata = ena::parse(
+            &format!("fastq_ftp\n{url}\n"),
+            "fixture",
+            prepared.result_budget(),
+        )
+        .unwrap();
+        let (mut state, reads, _, occurrences, plan) =
+            ingest_reads(prepared, Some(metadata), cache, false).unwrap();
+        assert_eq!(reads, 6);
+        assert_eq!(plan.ena_download.performed(), retries.is_some());
+        if let Some(retries) = retries {
+            let stats = serde_yaml_ng::to_value(&plan.ena_download).unwrap();
+            assert_eq!(stats["retries"].as_u64(), Some(retries));
+            assert_eq!(
+                stats["compressed_bytes_read"].as_u64(),
+                Some(bytes.len() as u64)
+            );
+            assert_eq!(stats["protocol"].as_str(), Some("http"));
+        }
+        let (counts, _) =
+            consolidate_and_histogram(&mut state, &args, 19, "fixture", temp, occurrences, false)
+                .unwrap();
+        let FinalCounts::Exact { store, .. } = &counts else {
+            panic!("expected exact counts")
+        };
+        let digest = store.as_store().metadata().selected_input_sha256;
+        let mut table = BTreeMap::new();
+        let view = counts.filtered_view(1);
+        view.visit(&mut |key, count| {
+            table.insert(key, count);
+            Ok(())
+        })
+        .unwrap();
+        let outcome = crate::pcr::do_pcr(
+            &view,
+            "fixture",
+            &target,
+            false,
+            temp,
+            None,
+            10_000,
+            crate::pcr::withheld_diagnostic_limits_for_gene(0, 1),
+        )
+        .unwrap();
+        assert_eq!(outcome.records.len(), 1);
+        assert_eq!(outcome.records[0].seq(), sequence.as_bytes());
+        if let Some(expected) = &baseline {
+            assert_eq!(&(digest, table), expected);
+        } else {
+            baseline = Some((digest, table));
+        }
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn bounded_remote_cache_miss_and_hit_preserve_exact_selection_identity_and_replay() {
     use clap::Parser;
     use sha2::{Digest, Sha256};

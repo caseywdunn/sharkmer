@@ -176,7 +176,7 @@ pub(super) fn parse(
         let prefix = if source.starts_with("ftp://") || source.starts_with("http") {
             ""
         } else {
-            "http://"
+            "https://"
         };
         let length = prefix
             .len()

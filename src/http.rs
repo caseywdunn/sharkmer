@@ -7,6 +7,9 @@ use anyhow::Result;
 use std::io::Read;
 use std::time::Duration;
 
+mod ena;
+pub(crate) use ena::{EnaDownload, EnaDownloadStats};
+
 /// Preserve the default client's redirects and automatic content decoding.
 pub(crate) fn get(url: &str) -> Result<Box<dyn Read + Send + Sync>> {
     Ok(ureq::get(url).call()?.into_reader())
@@ -22,4 +25,4 @@ pub(crate) fn panel(url: &str) -> Result<Box<dyn Read + Send + Sync>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
