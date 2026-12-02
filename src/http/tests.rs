@@ -65,6 +65,7 @@ pub(super) fn serve_owned(
     )
 }
 
+#[derive(Clone)]
 pub(crate) struct TestResponse {
     pub(crate) status: u16,
     pub(crate) headers: String,
@@ -151,31 +152,50 @@ pub(crate) fn serve_test_responses(
 }
 
 #[test]
-fn ena_resume_rejects_wrong_ranges_changed_identity_and_full_responses() {
+fn ena_resume_never_reads_bad_responses_after_exhausting_retries() {
     let bytes = b"original file bytes";
     let offset = 6;
-    for defect in ["range", "etag", "status"] {
+    for defect in ["range", "etag", "full", "unsatisfiable"] {
         let mut resumed = TestResponse::ena_resume(bytes, offset);
         match defect {
             "range" => resumed.headers = resumed.headers.replace("bytes 6-", "bytes 7-"),
             "etag" => resumed.headers = resumed.headers.replace("ena-fixture", "different"),
-            _ => resumed.status = 200,
+            "full" => resumed.status = 200,
+            _ => resumed.status = 416,
         }
-        let (url, server) =
-            serve_test_responses(vec![TestResponse::ena_file(bytes, offset), resumed]);
+        let mut responses = vec![TestResponse::ena_file(bytes, offset)];
+        responses.extend(std::iter::repeat_n(resumed, 3));
+        let (url, server) = serve_test_responses(responses);
         let mut stats = EnaDownloadStats::default();
         let mut output = Vec::new();
-        let mut reader = EnaDownload::open(&url, &mut stats).unwrap();
+        let mut reader = EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats).unwrap();
         let error = reader.read_to_end(&mut output).unwrap_err();
         drop(reader);
         assert!(error.to_string().contains("ENA"), "{error}");
         assert_eq!(output, &bytes[..offset]);
         assert_eq!(
             serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
-            Some(1)
+            Some(3)
         );
         server.join().unwrap();
     }
+}
+
+#[test]
+fn ena_initial_length_mismatch_exhausts_retries_before_delivering_bytes() {
+    let short = TestResponse::ena_file(b"short copy", 10);
+    let (url, server) = serve_test_responses(vec![short; 4]);
+    let mut stats = EnaDownloadStats::default();
+    let error = EnaDownload::open(&url, Some(50), &mut stats).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("expected 50 bytes from fastq_bytes")
+    );
+    let stats = serde_yaml_ng::to_value(&stats).unwrap();
+    assert_eq!(stats["retries"].as_u64(), Some(3));
+    assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(0));
+    server.join().unwrap();
 }
 
 #[test]

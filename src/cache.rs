@@ -133,7 +133,7 @@ impl CacheConfig {
     /// Returns the path to the cached file.
     #[cfg(test)]
     pub(crate) fn download_to_cache(&self, url: &str, max_reads: u64) -> Result<PathBuf> {
-        self.download_ena(url, max_reads, None, &mut Default::default())
+        self.download_ena(url, None, max_reads, None, &mut Default::default())
     }
 
     /// Bound remote cache-miss records under the exact counter's shared input
@@ -148,6 +148,7 @@ impl CacheConfig {
     ) -> Result<PathBuf> {
         self.download_ena(
             url,
+            None,
             max_reads,
             Some((record_bytes, budget)),
             &mut Default::default(),
@@ -157,6 +158,7 @@ impl CacheConfig {
     pub(crate) fn download_ena(
         &self,
         url: &str,
+        expected_bytes: Option<u64>,
         max_reads: u64,
         resources: Option<(usize, &Arc<ResourceBudget>)>,
         stats: &mut crate::http::EnaDownloadStats,
@@ -179,7 +181,7 @@ impl CacheConfig {
         );
 
         // Input pipeline: HTTP → MultiGzDecoder → BufReader
-        let response = crate::http::EnaDownload::open(url, stats)
+        let response = crate::http::EnaDownload::open(url, expected_bytes, stats)
             .with_context(|| format!("Failed to download {}", url))?;
         let transaction = transaction::Transaction::begin(&self.cache_dir, &key, previous, budget)?;
         let mut temporary = CacheTemporary::create(transaction.directory(), ".new-data-", budget)?;
@@ -659,7 +661,9 @@ mod tests {
         let meta_path = cache.meta_path(&cache_key(&url));
         let accepted_meta = fs::read(&meta_path).unwrap();
         let mut stats = crate::http::EnaDownloadStats::default();
-        let error = cache.download_ena(&url, 0, None, &mut stats).unwrap_err();
+        let error = cache
+            .download_ena(&url, None, 0, None, &mut stats)
+            .unwrap_err();
         assert!(format!("{error:#}").contains("Failed to resume ENA file"));
         let stats = serde_yaml_ng::to_value(&stats).unwrap();
         assert_eq!(stats["retries"].as_u64(), Some(3));

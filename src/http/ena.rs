@@ -121,7 +121,11 @@ impl DownloadRequest<'_> {
         true
     }
 
-    fn send(&mut self, range: Option<(&Entity, u64)>) -> Result<Response> {
+    fn send(
+        &mut self,
+        range: Option<(&Entity, u64)>,
+        verify: impl Fn(&Response) -> Result<()>,
+    ) -> Result<Response> {
         loop {
             let mut request = self.agent.get(self.url).set("Accept-Encoding", "identity");
             if let Some((entity, offset)) = range {
@@ -129,10 +133,22 @@ impl DownloadRequest<'_> {
                     .set("Range", &format!("bytes={offset}-"))
                     .set("If-Range", &entity.etag);
             }
-            match request.call() {
-                Ok(response) => return Ok(response),
-                Err(error) if retryable_request(&error) && self.retry() => {}
+            let response = match request.call() {
+                Ok(response) => response,
+                // A backend with a shorter copy can reject an otherwise
+                // valid range. Keep the original identity and offset.
+                Err(Error::Status(416, response)) if range.is_some() => response,
+                Err(error) if retryable_request(&error) && self.retry() => continue,
                 Err(error) => return Err(error.into()),
+            };
+            match verify(&response) {
+                Ok(()) => return Ok(response),
+                Err(error) => {
+                    drop(response);
+                    if !self.retry() {
+                        return Err(error);
+                    }
+                }
             }
         }
     }
@@ -168,7 +184,11 @@ pub(crate) struct EnaDownload<'a> {
 }
 
 impl<'a> EnaDownload<'a> {
-    pub(crate) fn open(url: &'a str, stats: &'a mut EnaDownloadStats) -> Result<Self> {
+    pub(crate) fn open(
+        url: &'a str,
+        expected_bytes: Option<u64>,
+        stats: &'a mut EnaDownloadStats,
+    ) -> Result<Self> {
         let mut request = DownloadRequest {
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(30))
@@ -178,8 +198,18 @@ impl<'a> EnaDownload<'a> {
             remaining_retries: MAX_RETRIES,
             stats,
         };
-        let response = request.send(None)?;
-        ensure!(response.status() == 200, "ENA download requires HTTP 200");
+        let response = request.send(None, |response| {
+            ensure!(response.status() == 200, "ENA download requires HTTP 200");
+            if let Some(expected) = expected_bytes {
+                let declared = content_length(response).filter(|_| identity_encoding(response));
+                ensure!(
+                    declared == Some(expected),
+                    "ENA download has compressed length {}, expected {expected} bytes from fastq_bytes",
+                    declared.map_or_else(|| "unverified".to_owned(), |bytes| bytes.to_string())
+                );
+            }
+            Ok(())
+        })?;
         let protocol = if response.get_url().starts_with("https://") {
             Protocol::Https
         } else {
@@ -238,11 +268,10 @@ impl Read for EnaDownload<'_> {
             }
             let response = self
                 .request
-                .send(Some((entity, self.offset)))
+                .send(Some((entity, self.offset)), |response| {
+                    entity.verify_resume(response, self.offset)
+                })
                 .with_context(|| format!("Failed to resume ENA file at byte {}", self.offset))
-                .map_err(io::Error::other)?;
-            entity
-                .verify_resume(&response, self.offset)
                 .map_err(io::Error::other)?;
             self.reader = response.into_reader();
         }
