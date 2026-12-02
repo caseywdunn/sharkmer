@@ -51,6 +51,8 @@ fn test_18s_recovery_from_err571460() {
             "100000",
             "--chunks",
             "1",
+            "--stats",
+            "full",
             "-v",
             fixture.to_str().unwrap(),
         ])

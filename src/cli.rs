@@ -397,6 +397,10 @@ pub(crate) struct Args {
     )]
     pub(crate) diagnose_withheld_paths: bool,
 
+    /// Stats detail level. Compact is the default.
+    #[arg(long, value_enum, help_heading = "Output")]
+    pub(crate) stats: Option<crate::stats::StatsMode>,
+
     /// Include bounded sequences with assembly warnings (already enabled by default)
     #[arg(
         long,

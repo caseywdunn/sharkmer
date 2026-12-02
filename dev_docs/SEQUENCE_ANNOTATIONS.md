@@ -155,6 +155,16 @@ stats report `output_limit_withheld_products` and
 limits. A minimum edge k-mer count measures graph support. Biological sequence
 and repeat length require independent evidence.
 
+## v4.1 stats formats
+
+`stats_mode` is `compact` by default. Both modes record product identity,
+length, and warning fields. Compact warning entries keep the sequence hash
+and graph-support measurement. Read the sequence itself from the FASTA using
+the record ID. Compact threshold summaries omit false limits and zero counts.
+`--stats full` preserves source paths, duplicated warning sequence text,
+and detailed threshold records for programs that used the v4.0 stats shape.
+Stats saved before v4.1 have no `stats_mode` field and use the full format.
+
 ## v4.0 interface and migration
 
 Product output schema 4 uses `combined_warnings`, manifest schema 4 and
