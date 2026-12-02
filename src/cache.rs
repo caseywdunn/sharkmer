@@ -273,24 +273,25 @@ fn write_cache_records<R: BufRead, W: Write>(
         };
         return Ok((n_reads, complete));
     }
-    let mut lines = reader.lines();
+    let mut reader = reader;
+    let mut header = Vec::new();
     let mut n_reads: u64 = 0;
     let mut complete = false;
 
     loop {
         // Read header line (first line of a FASTQ record)
-        let header = match lines.next() {
-            Some(Ok(line)) => line,
-            Some(Err(e)) => {
-                return Err(e).with_context(|| format!("Failed reading FASTQ from {}", url));
-            }
-            None => {
-                complete = true;
-                break;
-            }
-        };
+        header.clear();
+        if reader
+            .read_until(b'\n', &mut header)
+            .with_context(|| format!("Failed reading FASTQ from {}", url))?
+            == 0
+        {
+            complete = true;
+            break;
+        }
 
         // Read remaining 3 lines of the FASTQ record
+        let mut lines = (&mut reader).lines();
         let sequence = lines
             .next()
             .ok_or_else(|| anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_reads + 1, url))?
@@ -305,7 +306,8 @@ fn write_cache_records<R: BufRead, W: Write>(
             .with_context(|| format!("Failed reading FASTQ from {}", url))?;
 
         // Write the 4 lines to the cache file
-        writeln!(output, "{}", header)?;
+        output.write_all(crate::fastq::strip_line_ending(&header))?;
+        output.write_all(b"\n")?;
         writeln!(output, "{}", sequence)?;
         writeln!(output, "{}", separator)?;
         writeln!(output, "{}", quality)?;

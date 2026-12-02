@@ -174,6 +174,7 @@ pub(crate) struct RunStats {
     pub(crate) product_output_schema_version: u32,
     pub(crate) product_output_layout: &'static str,
     pub(crate) input_source: InputSourceStats,
+    pub(crate) read_provenance: crate::io::ReadProvenance,
     pub(crate) kmer_length: usize,
     pub(crate) chunks: usize,
     pub(crate) n_reads_read: u64,

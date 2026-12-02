@@ -121,6 +121,16 @@ The `--max-reads 1000000` argument indicates that the first million reads (indiv
 
 This analysis will generate one fasta file for each primer pair, named `{sample}_{gene}.fasta` (e.g., `Stenogorgia_casta_18S.fasta`). If no product was found, the fasta file is not generated. The fasta file can contain more than one sequence when multiple products are found. A YAML stats file (`{sample}.stats.yaml`) is also produced with run statistics, per-gene PCR results, and bounded diagnostics for each attempted coverage threshold. Threshold diagnostics record connectivity and search-limit observations, repeat-marker cause counts, and eligible or withheld complete candidate counts without serializing graph identifiers. A reached search quota records why enumeration stopped; it does not prove that another valid path exists beyond the quota.
 
+`read_provenance` in the stats groups selected reads by instrument, run,
+flowcell, lane, and index when the original Illumina names provide them. It
+reports the format observed in the first read from each input that supplied
+selected reads. `example_header` holds up to 200 bytes of the first header.
+Inputs that start with stripped or unrecognized names contribute to
+`n_reads_unrecognized`. Within a recognized input, names that fail to parse
+contribute to `n_reads_unparsed`. The summary keeps up to 64 input formats
+and 64 groups. Reads in omitted groups contribute to `other` and set `truncated`.
+Use `--no-read-provenance` to skip collection and omit the header example.
+
 Each FASTA header names the `sample` and `target`, gives a `sequence_index`,
 and reports the emitted base count as `sequence_length`. The target can be a
 spacer or a region spanning genes. The index numbers sequences within the

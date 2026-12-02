@@ -9,12 +9,84 @@ fn state() -> FastqReadState {
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        read_provenance: ReadProvenance::new(None, true),
         direct: Some(DirectCounter::new(3, 1 << 20, 4096, 0, 0, 0).unwrap()),
     }
 }
 
 fn record(id: &str, sequence: &str) -> String {
     format!("@{id}\n{sequence}\n+\n{}\n", "I".repeat(sequence.len()))
+}
+
+#[test]
+fn exact_ingestion_accepts_a_non_utf8_read_name_during_validation() {
+    let mut state = state();
+    read_fastq(
+        Cursor::new(b"@read-\xff\nAAAC\n+\nIIII\n"),
+        &mut state,
+        0,
+        1,
+        "fixture",
+        &ProgressBar::hidden(),
+    )
+    .unwrap();
+    assert_eq!(state.n_reads_read, 1);
+    assert_eq!(state.n_bases_read, 4);
+    let (counts, _) = entries(state.direct.take().unwrap());
+    assert_eq!(counts.values().sum::<u64>(), 2);
+}
+
+#[test]
+fn paired_provenance_gates_each_input_and_leaves_selected_reads_unchanged() {
+    let recognized = b"@A:234:F:2:1101:10:11\nAAAC\n+\nIIII\n@\xff\nAAAC\n+\nIIII\n@A:234:F:2:1101:30:31\nAAAC\n+\nIIII\n";
+    let stripped = b"@SRR24223652.1 1/2\nTTGC\n+\nIIII\n@A:234:F:3:1101:10:11\nTTGC\n+\nIIII\n@SRR24223652.3 3/2\nTTGC\n+\nIIII\n";
+    let mut enabled = state();
+    let mut disabled = state();
+    disabled.read_provenance = ReadProvenance::new(None, false);
+    let mut legacy = FastqReadState {
+        chunks: vec![Chunk::new(&3)],
+        chunk_index: 0,
+        seqs: Vec::new(),
+        n_reads_read: 0,
+        n_bases_read: 0,
+        read_provenance: ReadProvenance::new(None, true),
+        direct: None,
+    };
+    for state in [&mut enabled, &mut disabled, &mut legacy] {
+        read_fastq_paired(
+            Cursor::new(recognized),
+            Cursor::new(stripped),
+            state,
+            6,
+            1,
+            "r1",
+            "r2",
+            &ProgressBar::hidden(),
+        )
+        .unwrap();
+        assert_eq!(state.n_reads_read, 6);
+    }
+    let stats = serde_yaml_ng::to_value(&enabled.read_provenance).unwrap();
+    assert_eq!(
+        stats,
+        serde_yaml_ng::to_value(&legacy.read_provenance).unwrap()
+    );
+    assert_eq!(stats["format"].as_str(), Some("mixed"));
+    assert_eq!(stats["inputs"][0]["format"].as_str(), Some("casava"));
+    assert_eq!(stats["inputs"][1]["format"].as_str(), Some("unrecognized"));
+    assert_eq!(stats["n_reads_parsed"].as_u64(), Some(2));
+    assert_eq!(stats["n_reads_unparsed"].as_u64(), Some(1));
+    assert_eq!(stats["n_reads_unrecognized"].as_u64(), Some(3));
+    assert_eq!(stats["groups"].as_sequence().unwrap().len(), 1);
+    assert_eq!(stats["groups"][0]["lane"].as_u64(), Some(2));
+    assert_eq!(stats["groups"][0]["n_reads"].as_u64(), Some(2));
+    let disabled_stats = serde_yaml_ng::to_value(&disabled.read_provenance).unwrap();
+    assert_eq!(disabled_stats["format"].as_str(), Some("disabled"));
+    assert!(disabled_stats.get("example_header").is_none());
+    assert_eq!(
+        entries(enabled.direct.take().unwrap()),
+        entries(disabled.direct.take().unwrap())
+    );
 }
 
 fn entries(counter: DirectCounter) -> (BTreeMap<u64, u64>, [u8; 32]) {
@@ -171,6 +243,9 @@ fn bounded_remote_cache_miss_and_hit_preserve_exact_selection_identity_and_repla
                 entries(state.direct.take().unwrap()),
                 (expected.clone(), digest)
             );
+            let provenance = serde_yaml_ng::to_value(&state.read_provenance).unwrap();
+            assert_eq!(provenance["n_reads_unrecognized"].as_u64(), Some(reads));
+            drop(state);
             drop(plan);
             assert_eq!(budget.snapshot().reserved_memory_bytes, 0);
             assert_eq!(budget.snapshot().reserved_temporary_disk_bytes, 0);
@@ -418,6 +493,7 @@ fn paired_selection_matches_legacy_at_cap_and_both_uneven_eof_directions() {
             seqs: Vec::new(),
             n_reads_read: 0,
             n_bases_read: 0,
+            read_provenance: ReadProvenance::new(None, true),
             direct: None,
         };
         let run = |state: &mut FastqReadState| {
