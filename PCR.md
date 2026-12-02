@@ -88,6 +88,21 @@ pairs for *in silico* PCR. Panels are embedded into the sharkmer binary at
 compile time via `include_str!()`, and can also be loaded at runtime from a
 file via `--pcr-panel-file`.
 
+### Eukaryote screening
+
+Use `--pcr-panel eukaryota` to screen genome-skimming or whole-genome reads
+for nuclear and organellar markers across eukaryotes. Use a clade panel such
+as `metazoa` or `angiospermae` for focused marker recovery within a known group.
+Compare the emitted sequences with taxonomic references before assigning an
+organism. The 18S V9 pair can also recover bacterial or archaeal rRNA. The
+prokaryotic 16S targets can recover organellar 16S or eukaryotic rRNA, so
+classify their sequences before interpreting microbial signal.
+
+Alu products can indicate primate DNA. Human identification requires a
+sequence match to a suitably discriminating reference, such as the human
+mitochondrial ATP8 target. A low-count rodent product occurred in the audit
+controls for ATP8, and failure to recover a sentinel is inconclusive.
+
 ## Panel file format
 
 Panel files use **schema version 2**. The formal JSON Schema specification

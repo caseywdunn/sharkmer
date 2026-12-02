@@ -150,6 +150,11 @@ storage.
    agreed criteria set before tuning. If the gate needs general primer or
    graph changes (#106, #146, or #147), review that dependency before expanding
    v4.1 scope or moving panel delivery to a follow-up.
+   **Technical checks passed locally 2026-12-02.** The experimental built-in
+   panel passed schema, export, and loader checks and all five declared runs
+   completed in the validation harness. It reproduced the custom-panel
+   output in four held-out positive controls and recovered both Alu products
+   and a reference-supported ATP8 product in the human control.
    [#187](https://github.com/caseywdunn/sharkmer/issues/187)
 
 ### Release gate
@@ -157,13 +162,22 @@ storage.
 - Run `scripts/release-check` and compare exact counts and standard FASTA
   products against the frozen v4.0.0 controls under the same feasible settings.
   Check warning and failure accounting, both stats modes, and interrupted ENA
-  inputs through their normal entry points. **Status:** pending.
+  inputs through their normal entry points. **Status:** local checks passed
+  2026-12-02 on the integrated candidate. Both count backends passed the
+  release suite. Four frozen v4.0.0 controls matched selected-read digests,
+  exact counts, and all 27 standard FASTA records. The two stats modes
+  produced identical capped warning output and valid manifests. The live
+  ENA smoke selected 1,000 reads over HTTPS with two retries.
 - Review the warning-retention comparison and representative panel evidence.
   The wider nine-panel and low-coverage policy work follows under #129 and the
-  later recovery plan below. **Status:** pending.
+  later recovery plan below. **Status:** warning comparison reviewed in
+  [#182](https://github.com/caseywdunn/sharkmer/issues/182). Panel review is
+  pending in [#197](https://github.com/caseywdunn/sharkmer/pull/197).
 - Document compact stats as the default, how to request full diagnostics, and
   which warning outputs and reported limits can change. Obtain user approval
-  to release. **Status:** pending.
+  to release. **Status:** the interface changes are documented in the
+  [changelog](../CHANGELOG.md) and [annotation conventions](SEQUENCE_ANNOTATIONS.md).
+  Release approval is pending.
 
 ## Later — Read evidence and low-coverage nuclear recovery
 
