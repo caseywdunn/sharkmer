@@ -347,13 +347,20 @@ fn assert_uncertain_agreement(directory: &Path, stats: &Value) {
     let excluded = uncertainty["excluded_standard_equivalent_path_records"]
         .as_u64()
         .unwrap();
-    assert_eq!(source_count, retained - excluded);
+    let withheld = uncertainty["output_limit_withheld_products"]
+        .as_u64()
+        .unwrap_or(0);
+    let withheld_sources = uncertainty["output_limit_withheld_source_paths"]
+        .as_u64()
+        .unwrap_or(0);
+    assert_eq!(source_count, retained - excluded - withheld_sources);
     assert_eq!(
         retained,
         excluded
             + uncertainty["exact_duplicate_path_records"]
                 .as_u64()
                 .unwrap()
+            + withheld
             + products.len() as u64
     );
 

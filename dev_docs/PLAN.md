@@ -92,7 +92,9 @@ storage.
    and 400 bp completions and an incomplete diagnostic search. The 210 bp
    boundary product matched v4.0.0. A 500,000-read archive control preserved
    the count fingerprint and all 258 standard and warning FASTA records.
-   [#184](https://github.com/caseywdunn/sharkmer/issues/184)
+   Linux and macOS CI passed before merging into `dev`.
+   [#184](https://github.com/caseywdunn/sharkmer/issues/184) ·
+   [PR #192](https://github.com/caseywdunn/sharkmer/pull/192)
 5. **Reduce low-value warning output.** Use the completion diagnostics from
    #184 to distinguish repeat hypotheses that reach both primers from paths
    clipped at the length ceiling. Select a deterministic per-target cap from
@@ -104,6 +106,11 @@ storage.
    warnings, and changes to reference-supported warning-only recovery are
    reviewed before setting the default cap. Treat missing reference evidence
    as unassessed.
+   **Gate met locally 2026-12-02.** The cap of eight reduced warning records
+   from 1,460 to 382 in 16 frozen runs. Standard FASTA, selected-read digests,
+   and count fingerprints matched v4.0.0. All four assessable lineage-span
+   matches and both archived dominant-warning markers were retained. One of
+   four unassessed targets had fewer candidates. All manifests validated.
    [#182](https://github.com/caseywdunn/sharkmer/issues/182)
 6. **Make ENA downloads more reliable.** This can start independently. Default
    scheme-less ENA links to HTTPS. Reuse the HTTP client for bounded retries

@@ -189,8 +189,11 @@ Stats count all delivered records in `n_products` and report separate
 `n_standard_products` (without warnings) and `n_uncertain_products` (with
 warnings) counts. These stats names are retained for compatibility. A target
 with only warning-bearing hypotheses has status `uncertain` and a normal
-output FASTA. The `uncertain_products` field preserves sequence hashes,
-warning causes, source paths, thresholds, and search/retention limits.
+output FASTA. Sharkmer emits up to eight distinct warning sequences per target.
+It ranks each sequence by the highest minimum edge k-mer count across its
+source paths and breaks ties by sequence. The `uncertain_products` field
+reports the limit, any sequences withheld by it, sequence hashes, warning
+causes, source paths, thresholds, and search limits.
 Its `marker_detail=complete` sources retain diagnostic identities and positions;
 `summary_only` sources retain cause counts while reporting omitted detail.
 Search and retention limits are reported for each target in stats and terminal

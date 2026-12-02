@@ -141,6 +141,20 @@ standard validation/bootstrap. Malformed or unsupported labels fail closed.
 Run metadata, receipts, and evidence bind the format to the particular output;
 do not interpret arbitrary unlabeled FASTA as biologically validated.
 
+## v4.1 warning retention
+
+The per-target FASTA includes up to eight distinct warning records. Eligible
+records must reach both primers within the configured length range. The cap
+keeps the strongest minimum edge k-mer counts across source paths, with ties
+ordered by sequence. Warning indices describe the emitted set, so a different
+set of retained hypotheses can change their indices.
+
+`uncertain_products.output_limit` gives the cap. When it omits records, the
+stats report `output_limit_withheld_products` and
+`output_limit_withheld_source_paths`, along with the search and collection
+limits. A minimum edge k-mer count measures graph support. Biological sequence
+and repeat length require independent evidence.
+
 ## v4.0 interface and migration
 
 Product output schema 4 uses `combined_warnings`, manifest schema 4 and

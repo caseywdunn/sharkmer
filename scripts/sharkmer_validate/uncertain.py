@@ -234,8 +234,18 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
     count = value["n_products"]
     _require(count == value["unique_products"] == len(products) == len(lengths), "count mismatch")
     _require(all(_count(length) and length > 0 for length in lengths), "invalid lengths")
+    limit = value.get("output_limit")
+    withheld = value.get("output_limit_withheld_products", 0)
+    withheld_sources = value.get("output_limit_withheld_source_paths", 0)
+    if "output_limit" in value:
+        _require(_count(limit) and limit >= count and limit > 0, "invalid warning product limit")
+    _require(_count(withheld) and _count(withheld_sources)
+             and withheld_sources >= withheld and bool(withheld) == bool(withheld_sources),
+             "invalid warning output limit accounting")
+    if withheld:
+        _require(count == limit and value["retention_truncated"], "missing warning output limit status")
     _require(value["retained_path_records"] == count + value["exact_duplicate_path_records"]
-             + value["excluded_standard_equivalent_path_records"], "retention accounting mismatch")
+             + value["excluded_standard_equivalent_path_records"] + withheld, "retention accounting mismatch")
     gene = entry.get("gene_name")
     _require(isinstance(gene, str) and gene, "missing gene")
     filename = value.get("output_file")
@@ -365,7 +375,7 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
         _require(not summary_sources or value["marker_detail_truncated"],
                  "summary-only sources lack aggregate detail flag")
     _require(source_count == value["retained_path_records"]
-             - value["excluded_standard_equivalent_path_records"], "source path count mismatch")
+             - value["excluded_standard_equivalent_path_records"] - withheld_sources, "source path count mismatch")
     return filename
 
 

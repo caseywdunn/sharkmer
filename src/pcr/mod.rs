@@ -455,6 +455,7 @@ pub(crate) struct WithheldPathRecord {
     pub(crate) oriented_sequence: BudgetString,
     pub(crate) sequence_sha256: BudgetString,
     pub(crate) sequence_length: usize,
+    pub(crate) min_kmer_count: u64,
     pub(crate) node_visit_limit: usize,
     pub(crate) max_observed_node_visits: usize,
     pub(crate) omitted_self_loop_marker_occurrences: usize,
@@ -512,6 +513,7 @@ impl TryClone for WithheldPathRecord {
             oriented_sequence: TryClone::try_clone(&self.oriented_sequence)?,
             sequence_sha256: TryClone::try_clone(&self.sequence_sha256)?,
             sequence_length: TryClone::try_clone(&self.sequence_length)?,
+            min_kmer_count: self.min_kmer_count,
             node_visit_limit: TryClone::try_clone(&self.node_visit_limit)?,
             max_observed_node_visits: TryClone::try_clone(&self.max_observed_node_visits)?,
             omitted_self_loop_marker_occurrences: TryClone::try_clone(
