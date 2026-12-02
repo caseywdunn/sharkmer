@@ -404,6 +404,7 @@ fn main() -> Result<()> {
         product_output_schema_version: 4,
         product_output_layout: "combined_warnings",
         input_source,
+        read_provenance: state.read_provenance,
         kmer_length: args.k,
         chunks: args.chunks,
         n_reads_read: state.n_reads_read,

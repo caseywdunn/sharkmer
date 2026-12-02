@@ -3,8 +3,7 @@
 **Active version: 4.1.0-dev. Released baseline: [v4.0.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.0.0).**
 
 **v4.1 goal:** make archive-scale sPCR runs easier to complete, diagnose,
-and review. **Status:** planned. Start with the node-budget failure in
-[#186](https://github.com/caseywdunn/sharkmer/issues/186).
+and review. **Status:** in development. Follow the implementation order below.
 
 Use the [v4.0 release plan](https://github.com/caseywdunn/sharkmer/blob/v4.0.0/dev_docs/PLAN.md)
 and [final comparison](https://github.com/caseywdunn/sharkmer-benchmarks/tree/main/benchmarks/benchmark_results/v4-final-integration-20261117)
@@ -53,7 +52,7 @@ storage.
    unusable run configuration before counting. **Gate met locally 2026-12-02.**
    The packaged v4.0.0 reproduction aborted at 8 GiB, and the fixed run
    completed with a 475,848-node cap. The mixed-target regression and full
-   release checks passed. CI is the integration gate.
+   release checks passed. Linux and macOS CI passed before merging into `dev`.
    [#186](https://github.com/caseywdunn/sharkmer/issues/186)
 2. **Record sequencing provenance during ingestion.** Fill `read_provenance`
    from original Illumina names. Check the first header per input to skip
@@ -62,7 +61,12 @@ storage.
    unparsed reads, and overflow totals. Gate — old and modern names, stripped
    headers, mixed groups, and non-UTF-8 fixtures preserve selected reads,
    counts, and products. Measure the cost on one recognized and one stripped
-   input.
+   input. **Gate met locally 2026-12-02.** Release checks passed. At 300,000
+   reads per header profile, selected-read digests, counts, and FASTA matched
+   v4.0.0. Median ingestion with provenance enabled was 7.2% slower for
+   synthetic Illumina names and 4.5% faster for synthetic stripped names,
+   with variable trial times. A 100,000-read replay also preserved the
+   selected-read digest for an input containing a non-UTF-8 header.
    [#181](https://github.com/caseywdunn/sharkmer/issues/181)
 3. **Report primer k-mer evidence.** Reuse primer discovery to summarize
    distinct matching k-mers, their summed and maximum counts, and the number

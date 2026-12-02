@@ -418,6 +418,10 @@ pub(crate) struct Args {
     #[arg(long, help_heading = "Input", hide = true)]
     pub(crate) paired: bool,
 
+    /// Skip collecting sequencing provenance from FASTQ read names
+    #[arg(long, help_heading = "Input")]
+    pub(crate) no_read_provenance: bool,
+
     /// Override cache directory for remote reads
     #[arg(long, help_heading = "Cache")]
     pub(crate) cache_dir: Option<PathBuf>,

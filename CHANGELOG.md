@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Summarize instrument, run, flowcell, lane, and index from recognized FASTQ
+  read names in `stats.yaml`. Use `--no-read-provenance` to skip collection
+  (#181).
+
 ### Fixed
 
 - Fit the requested sPCR node budget to the per-target graph allowance and
