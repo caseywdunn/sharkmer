@@ -168,6 +168,12 @@ storage.
   exact counts, and all 27 standard FASTA records. The two stats modes
   produced identical capped warning output and valid manifests. The live
   ENA smoke selected 1,000 reads over HTTPS with two retries.
+- Verify that the file-limit regression test preserves its independent
+  descriptor census on Linux kernels that hide wait-channel names. Run it
+  with both count backends, including on Misha. **Status:** both backends
+  passed the targeted test on Bouchet on 2026-12-02. Direct verification on
+  Misha is pending.
+  [#200](https://github.com/caseywdunn/sharkmer/issues/200)
 - Review the warning-retention comparison and representative panel evidence.
   The wider nine-panel and low-coverage policy work follows under #129 and the
   later recovery plan below. **Status:** warning comparison reviewed in
