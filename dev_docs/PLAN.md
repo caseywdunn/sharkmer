@@ -127,6 +127,13 @@ storage.
    and identity responses stopped the read, and exhausted retries preserved
    a previous verified cache entry. The full release checks passed.
    [#188](https://github.com/caseywdunn/sharkmer/issues/188)
+   Follow-up [#198](https://github.com/caseywdunn/sharkmer/issues/198) uses the
+   bounded retry budget when a mirror supplies the wrong initial length or an
+   invalid resume response. Gate — retries preserve selected reads, exact
+   counts, and FASTA, and exhausted retries preserve accepted output.
+   **Gate met locally 2026-12-02.** The direct and cached fixtures preserved
+   selected reads, counts, and products after rejected responses. Exhaustion
+   preserved the previous verified cache and delivered no rejected bytes.
 7. **Default to compact stats.** Land the new summaries first, then add
    `--stats compact` and `--stats full`. Both keep run and target summaries,
    provenance, product IDs and lengths, warning evidence, and the fields used

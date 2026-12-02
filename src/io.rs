@@ -1,7 +1,6 @@
 use crate::input_identity::{IdentityWorkerSummary, IdentityWriter, SelectedDigest};
 use crate::kmer::adaptive::{AdaptiveCountBuilder, AdaptiveStore};
 use crate::kmer::budget::collections::BudgetVec;
-use crate::kmer::budget::text::BudgetString;
 use crate::kmer::budget::{
     DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceLimits,
 };
@@ -54,8 +53,8 @@ pub(crate) enum ReadSourcePlan {
     LocalFiles(Vec<PathBuf>),
     /// Remote files cached locally (paths to cached files)
     CachedRemote(Vec<PathBuf>),
-    /// Remote files that must be re-downloaded (URLs)
-    UncachedRemote(BudgetVec<BudgetString>),
+    /// Remote files that must be re-downloaded
+    UncachedRemote(BudgetVec<ena::EnaFile>),
     /// Cannot re-read (stdin or replay otherwise unavailable)
     Unavailable,
 }
@@ -1334,7 +1333,8 @@ pub(crate) fn ingest_reads(
         };
         let mut cached_paths: Vec<PathBuf> = Vec::new();
         let mut is_cached = false;
-        for url in &ena_result.urls {
+        for remote in &ena_result.files {
+            let url = &remote.url;
             let reader: Box<dyn BufRead + '_> = if let Some(cache) = cache_config {
                 // Use cache: lookup or download
                 let cached = if let Some(counter) = &state.direct {
@@ -1353,7 +1353,13 @@ pub(crate) fn ingest_reads(
                             .direct
                             .as_ref()
                             .map(|counter| (counter.record_bytes, &counter.budget));
-                        cache.download_ena(url, max_reads, resources, &mut ena_download)?
+                        cache.download_ena(
+                            url,
+                            remote.expected_bytes,
+                            max_reads,
+                            resources,
+                            &mut ena_download,
+                        )?
                     }
                 };
                 cached_paths.push(local_path.clone());
@@ -1368,8 +1374,9 @@ pub(crate) fn ingest_reads(
             } else {
                 // No cache: stream directly
                 info!("Streaming from {} (no cache)...", url);
-                let response = crate::http::EnaDownload::open(url, &mut ena_download)
-                    .with_context(|| format!("Failed to download {}", url))?;
+                let response =
+                    crate::http::EnaDownload::open(url, remote.expected_bytes, &mut ena_download)
+                        .with_context(|| format!("Failed to download {}", url))?;
                 Box::new(crate::codec::Decoder::new(
                     response,
                     state.direct.as_ref().map(|counter| &counter.budget),
@@ -1391,7 +1398,7 @@ pub(crate) fn ingest_reads(
             ReadSourcePlan::CachedRemote(cached_paths)
         } else {
             warn!("Read threading will require re-downloading reads from ENA (no cache)");
-            ReadSourcePlan::UncachedRemote(ena_result.urls)
+            ReadSourcePlan::UncachedRemote(ena_result.files)
         };
     } else if let Some(input_files) = &args.input {
         if args.paired {
@@ -1780,14 +1787,19 @@ pub(crate) fn reread_sequences(
     let files: Vec<PathBuf> = match &plan.source {
         ReadSourcePlan::LocalFiles(paths) => paths.clone(),
         ReadSourcePlan::CachedRemote(paths) => paths.clone(),
-        ReadSourcePlan::UncachedRemote(urls) => {
+        ReadSourcePlan::UncachedRemote(remotes) => {
             // Re-download to temporary cache paths
             warn!("Re-downloading reads for Pass 2 (use --cache-dir to avoid this)");
             let mut paths = Vec::new();
-            for url in urls {
+            for remote in remotes {
+                let url = &remote.url;
                 info!("Downloading {} for Pass 2...", url);
-                let mut response = crate::http::EnaDownload::open(url, &mut plan.ena_download)
-                    .with_context(|| format!("Failed to download {} for Pass 2", url))?;
+                let mut response = crate::http::EnaDownload::open(
+                    url,
+                    remote.expected_bytes,
+                    &mut plan.ena_download,
+                )
+                .with_context(|| format!("Failed to download {} for Pass 2", url))?;
                 // Create a unique temp file (random suffix) in the system temp
                 // directory. The NamedTempFile guard is kept alive in
                 // `_pass2_tempfiles` below so the file persists through Pass 2

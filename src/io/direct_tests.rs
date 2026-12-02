@@ -130,11 +130,18 @@ fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cach
     }
     let bytes = gzip.finish().unwrap();
     let offset = bytes.len() / 2;
+    let mut short_copy = TestResponse::ena_file(&bytes[..offset], offset);
+    short_copy.headers = short_copy.headers.replace("ena-fixture", "short-copy");
+    let mut rejected_resume = short_copy.clone();
+    rejected_resume.expected_resume = Some(offset);
     let (url, server) = serve_test_responses(vec![
         TestResponse::ena_file(&bytes, bytes.len()),
         TestResponse::ena_file(&bytes, offset),
+        rejected_resume.clone(),
         TestResponse::ena_resume(&bytes, offset),
+        short_copy,
         TestResponse::ena_file(&bytes, offset),
+        rejected_resume,
         TestResponse::ena_resume(&bytes, offset),
     ]);
     let temp = directory.path().to_str().unwrap();
@@ -154,13 +161,13 @@ fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cach
     let mut baseline = None;
     for (cache, retries) in [
         (None, Some(0)),
-        (None, Some(1)),
-        (Some(&cache), Some(1)),
+        (None, Some(2)),
+        (Some(&cache), Some(3)),
         (Some(&cache), None),
     ] {
         let prepared = prepare_ingestion(&args).unwrap();
         let metadata = ena::parse(
-            &format!("fastq_ftp\n{url}\n"),
+            &format!("fastq_ftp\tfastq_bytes\n{url}\t{}\n", bytes.len()),
             "fixture",
             prepared.result_budget(),
         )

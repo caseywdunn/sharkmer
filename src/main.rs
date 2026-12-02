@@ -249,10 +249,10 @@ fn main() -> Result<()> {
                 "cached_remote"
             }
         }
-        io::ReadSourcePlan::UncachedRemote(urls) => {
-            for url in urls {
+        io::ReadSourcePlan::UncachedRemote(remotes) => {
+            for remote in remotes {
                 input_source_inputs.push(crate::kmer::budget::text::BudgetString::from_str(
-                    url,
+                    &remote.url,
                     result_budget,
                     crate::kmer::budget::MemoryClass::RetainedResults,
                 )?)?;

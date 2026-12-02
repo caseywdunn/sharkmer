@@ -27,8 +27,14 @@ pub(crate) fn preview_budget(process_ceiling: u64) -> Result<Arc<ResourceBudget>
 
 /// Metadata owners survive transfers into the original-pass read-source plan.
 pub(crate) struct EnaResult {
-    pub(crate) urls: BudgetVec<BudgetString>,
+    pub(crate) files: BudgetVec<EnaFile>,
     pub(crate) scientific_name: Option<BudgetString>,
+}
+
+/// An ENA FASTQ URL and its declared compressed length, if available.
+pub(crate) struct EnaFile {
+    pub(crate) url: BudgetString,
+    pub(crate) expected_bytes: Option<u64>,
 }
 
 /// Resolve the same first data row and URL order as the released parser.
@@ -38,7 +44,7 @@ pub(crate) fn get_ena_fastq_urls(
 ) -> Result<EnaResult> {
     let url = BudgetString::format(
         format_args!(
-            "https://www.ebi.ac.uk/ena/portal/api/filereport?accession={accession}&result=read_run&fields=run_accession,fastq_ftp,scientific_name"
+            "https://www.ebi.ac.uk/ena/portal/api/filereport?accession={accession}&result=read_run&fields=run_accession,fastq_ftp,fastq_bytes,scientific_name"
         ),
         budget,
         CLASS,
@@ -54,7 +60,7 @@ fn fetch(url: &str, accession: &str, budget: Option<&Arc<ResourceBudget>>) -> Re
     // Avoid materializing a second complete URL list solely for a log message.
     info!(
         "Found {} FASTQ file(s) for {}",
-        result.urls.len(),
+        result.files.len(),
         accession
     );
     if let Some(name) = &result.scientific_name {
@@ -159,10 +165,14 @@ pub(super) fn parse(
     let header = lines.next().unwrap_or("");
     let data = lines.next().with_context(|| format!("ENA returned no results for accession '{accession}'. Check that the accession is valid."))?;
     let mut ftp_index = None;
+    let mut bytes_index = None;
     let mut scientific_index = None;
     for (index, field) in header.split('\t').enumerate() {
         if field == "fastq_ftp" && ftp_index.is_none() {
             ftp_index = Some(index);
+        }
+        if field == "fastq_bytes" && bytes_index.is_none() {
+            bytes_index = Some(index);
         }
         if field == "scientific_name" && scientific_index.is_none() {
             scientific_index = Some(index);
@@ -170,8 +180,15 @@ pub(super) fn parse(
     }
     let ftp_index = ftp_index.context("ENA response missing fastq_ftp column")?;
     let ftp = data.split('\t').nth(ftp_index).filter(|s| !s.is_empty()).with_context(|| format!("ENA returned no FASTQ URLs for accession '{accession}'. The run may not have public FASTQ files."))?;
-    // One exact vector admission before allocating any nested URL strings.
-    let mut urls = BudgetVec::with_capacity_in_class(ftp.split(';').count(), budget, CLASS)?;
+    let n_files = ftp.split(';').count();
+    // Each size is positional. Use lengths only when the two lists align.
+    let mut lengths = bytes_index
+        .and_then(|index| data.split('\t').nth(index))
+        .map(|sizes| sizes.split(';'))
+        .filter(|sizes| sizes.clone().count() == n_files)
+        .into_iter()
+        .flatten();
+    let mut files = BudgetVec::with_capacity_in_class(n_files, budget, CLASS)?;
     for source in ftp.split(';') {
         let prefix = if source.starts_with("ftp://") || source.starts_with("http") {
             ""
@@ -185,7 +202,11 @@ pub(super) fn parse(
         let mut url = BudgetString::with_capacity(length, budget, CLASS)?;
         url.push_str(prefix)?;
         url.push_str(source)?;
-        urls.push(url)?;
+        let expected_bytes = lengths.next().and_then(|size| size.trim().parse().ok());
+        files.push(EnaFile {
+            url,
+            expected_bytes,
+        })?;
     }
     let scientific_name = scientific_index
         .and_then(|index| data.split('\t').nth(index))
@@ -194,7 +215,7 @@ pub(super) fn parse(
         .map(|name| BudgetString::from_str(name, budget, CLASS))
         .transpose()?;
     Ok(EnaResult {
-        urls,
+        files,
         scientific_name,
     })
 }
