@@ -9,12 +9,84 @@ fn state() -> FastqReadState {
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        read_provenance: ReadProvenance::new(None, true),
         direct: Some(DirectCounter::new(3, 1 << 20, 4096, 0, 0, 0).unwrap()),
     }
 }
 
 fn record(id: &str, sequence: &str) -> String {
     format!("@{id}\n{sequence}\n+\n{}\n", "I".repeat(sequence.len()))
+}
+
+#[test]
+fn exact_ingestion_accepts_a_non_utf8_read_name_during_validation() {
+    let mut state = state();
+    read_fastq(
+        Cursor::new(b"@read-\xff\nAAAC\n+\nIIII\n"),
+        &mut state,
+        0,
+        1,
+        "fixture",
+        &ProgressBar::hidden(),
+    )
+    .unwrap();
+    assert_eq!(state.n_reads_read, 1);
+    assert_eq!(state.n_bases_read, 4);
+    let (counts, _) = entries(state.direct.take().unwrap());
+    assert_eq!(counts.values().sum::<u64>(), 2);
+}
+
+#[test]
+fn paired_provenance_gates_each_input_and_leaves_selected_reads_unchanged() {
+    let recognized = b"@A:234:F:2:1101:10:11\nAAAC\n+\nIIII\n@\xff\nAAAC\n+\nIIII\n@A:234:F:2:1101:30:31\nAAAC\n+\nIIII\n";
+    let stripped = b"@SRR24223652.1 1/2\nTTGC\n+\nIIII\n@A:234:F:3:1101:10:11\nTTGC\n+\nIIII\n@SRR24223652.3 3/2\nTTGC\n+\nIIII\n";
+    let mut enabled = state();
+    let mut disabled = state();
+    disabled.read_provenance = ReadProvenance::new(None, false);
+    let mut legacy = FastqReadState {
+        chunks: vec![Chunk::new(&3)],
+        chunk_index: 0,
+        seqs: Vec::new(),
+        n_reads_read: 0,
+        n_bases_read: 0,
+        read_provenance: ReadProvenance::new(None, true),
+        direct: None,
+    };
+    for state in [&mut enabled, &mut disabled, &mut legacy] {
+        read_fastq_paired(
+            Cursor::new(recognized),
+            Cursor::new(stripped),
+            state,
+            6,
+            1,
+            "r1",
+            "r2",
+            &ProgressBar::hidden(),
+        )
+        .unwrap();
+        assert_eq!(state.n_reads_read, 6);
+    }
+    let stats = serde_yaml_ng::to_value(&enabled.read_provenance).unwrap();
+    assert_eq!(
+        stats,
+        serde_yaml_ng::to_value(&legacy.read_provenance).unwrap()
+    );
+    assert_eq!(stats["format"].as_str(), Some("mixed"));
+    assert_eq!(stats["inputs"][0]["format"].as_str(), Some("casava"));
+    assert_eq!(stats["inputs"][1]["format"].as_str(), Some("unrecognized"));
+    assert_eq!(stats["n_reads_parsed"].as_u64(), Some(2));
+    assert_eq!(stats["n_reads_unparsed"].as_u64(), Some(1));
+    assert_eq!(stats["n_reads_unrecognized"].as_u64(), Some(3));
+    assert_eq!(stats["groups"].as_sequence().unwrap().len(), 1);
+    assert_eq!(stats["groups"][0]["lane"].as_u64(), Some(2));
+    assert_eq!(stats["groups"][0]["n_reads"].as_u64(), Some(2));
+    let disabled_stats = serde_yaml_ng::to_value(&disabled.read_provenance).unwrap();
+    assert_eq!(disabled_stats["format"].as_str(), Some("disabled"));
+    assert!(disabled_stats.get("example_header").is_none());
+    assert_eq!(
+        entries(enabled.direct.take().unwrap()),
+        entries(disabled.direct.take().unwrap())
+    );
 }
 
 fn entries(counter: DirectCounter) -> (BTreeMap<u64, u64>, [u8; 32]) {
@@ -29,6 +101,138 @@ fn entries(counter: DirectCounter) -> (BTreeMap<u64, u64>, [u8; 32]) {
         })
         .unwrap();
     (counts, digest)
+}
+
+#[test]
+fn ena_resume_preserves_selected_reads_counts_and_products_with_and_without_cache() {
+    use crate::http::tests::{TestResponse, serve_test_responses};
+    use clap::Parser;
+    use std::io::Write;
+
+    let sequence = "ACGAGGACACAAACGCTCTAACTCCCATGATGGGTAGATATTCCCCTGTACAATTCTGCCGTACAGCGT";
+    let reverse = String::from_utf8(bio::alphabets::dna::revcomp(
+        &sequence.as_bytes()[sequence.len() - 15..],
+    ))
+    .unwrap();
+    let target = crate::cli::parse_pcr_primers_string(&format!(
+        "name=target,forward={},reverse={reverse},trim=15,mismatches=0,min-length={},max-length={}",
+        &sequence[..15],
+        sequence.len(),
+        sequence.len(),
+    ))
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let cache = crate::cache::CacheConfig::new(Some(&directory.path().join("cache"))).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    for index in 0..6 {
+        gzip.write_all(record(&format!("read-{index}"), sequence).as_bytes())
+            .unwrap();
+    }
+    let bytes = gzip.finish().unwrap();
+    let offset = bytes.len() / 2;
+    let mut short_copy = TestResponse::ena_file(&bytes[..offset], offset);
+    short_copy.headers = short_copy.headers.replace("ena-fixture", "short-copy");
+    let mut rejected_resume = short_copy.clone();
+    rejected_resume.expected_resume = Some(offset);
+    let denial = b"Temporary refusal";
+    let refused_initial = TestResponse {
+        status: 403,
+        ..TestResponse::ena_file(denial, denial.len())
+    };
+    let refused_resume = TestResponse {
+        expected_resume: Some(offset),
+        ..refused_initial.clone()
+    };
+    let (url, server) = serve_test_responses(vec![
+        TestResponse::ena_file(&bytes, bytes.len()),
+        TestResponse::ena_file(&bytes, offset),
+        rejected_resume.clone(),
+        TestResponse::ena_resume(&bytes, offset),
+        short_copy,
+        TestResponse::ena_file(&bytes, offset),
+        rejected_resume,
+        TestResponse::ena_resume(&bytes, offset),
+        refused_initial,
+        TestResponse::ena_file(&bytes, offset),
+        refused_resume,
+        TestResponse::ena_resume(&bytes, offset),
+    ]);
+    let temp = directory.path().to_str().unwrap();
+    let args = crate::cli::Args::parse_from([
+        "sharkmer",
+        "--ena",
+        "cached-metadata",
+        "-s",
+        "fixture",
+        "-k",
+        "19",
+        "-t",
+        "1",
+        "--count-temp-dir",
+        temp,
+    ]);
+    let mut baseline = None;
+    for (cache, retries) in [
+        (None, Some(0)),
+        (None, Some(2)),
+        (Some(&cache), Some(3)),
+        (Some(&cache), None),
+        (None, Some(3)),
+    ] {
+        let prepared = prepare_ingestion(&args).unwrap();
+        let metadata = ena::parse(
+            &format!("fastq_ftp\tfastq_bytes\n{url}\t{}\n", bytes.len()),
+            "fixture",
+            prepared.result_budget(),
+        )
+        .unwrap();
+        let (mut state, reads, _, occurrences, plan) =
+            ingest_reads(prepared, Some(metadata), cache, false).unwrap();
+        assert_eq!(reads, 6);
+        assert_eq!(plan.ena_download.performed(), retries.is_some());
+        if let Some(retries) = retries {
+            let stats = serde_yaml_ng::to_value(&plan.ena_download).unwrap();
+            assert_eq!(stats["retries"].as_u64(), Some(retries));
+            assert_eq!(
+                stats["compressed_bytes_read"].as_u64(),
+                Some(bytes.len() as u64)
+            );
+            assert_eq!(stats["protocol"].as_str(), Some("http"));
+        }
+        let (counts, _) =
+            consolidate_and_histogram(&mut state, &args, 19, "fixture", temp, occurrences, false)
+                .unwrap();
+        let FinalCounts::Exact { store, .. } = &counts else {
+            panic!("expected exact counts")
+        };
+        let digest = store.as_store().metadata().selected_input_sha256;
+        let mut table = BTreeMap::new();
+        let view = counts.filtered_view(1);
+        view.visit(&mut |key, count| {
+            table.insert(key, count);
+            Ok(())
+        })
+        .unwrap();
+        let outcome = crate::pcr::do_pcr(
+            &view,
+            "fixture",
+            &target,
+            false,
+            temp,
+            None,
+            10_000,
+            crate::pcr::withheld_diagnostic_limits_for_gene(0, 1),
+        )
+        .unwrap();
+        assert_eq!(outcome.records.len(), 1);
+        assert_eq!(outcome.records[0].seq(), sequence.as_bytes());
+        if let Some(expected) = &baseline {
+            assert_eq!(&(digest, table), expected);
+        } else {
+            baseline = Some((digest, table));
+        }
+    }
+    server.join().unwrap();
 }
 
 #[test]
@@ -171,6 +375,9 @@ fn bounded_remote_cache_miss_and_hit_preserve_exact_selection_identity_and_repla
                 entries(state.direct.take().unwrap()),
                 (expected.clone(), digest)
             );
+            let provenance = serde_yaml_ng::to_value(&state.read_provenance).unwrap();
+            assert_eq!(provenance["n_reads_unrecognized"].as_u64(), Some(reads));
+            drop(state);
             drop(plan);
             assert_eq!(budget.snapshot().reserved_memory_bytes, 0);
             assert_eq!(budget.snapshot().reserved_temporary_disk_bytes, 0);
@@ -418,6 +625,7 @@ fn paired_selection_matches_legacy_at_cap_and_both_uneven_eof_directions() {
             seqs: Vec::new(),
             n_reads_read: 0,
             n_bases_read: 0,
+            read_provenance: ReadProvenance::new(None, true),
             direct: None,
         };
         let run = |state: &mut FastqReadState| {

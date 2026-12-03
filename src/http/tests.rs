@@ -1,3 +1,4 @@
+use super::ena::RETRY_PROGRESS_BYTES;
 use super::*;
 use crate::kmer::budget::{MEMORY_CLASSES, ResourceBudget, ResourceLimits};
 use std::io::{self, BufRead, Write};
@@ -51,10 +52,62 @@ fn serve(responses: Vec<(u16, &'static str, Vec<u8>)>) -> (String, std::thread::
 pub(super) fn serve_owned(
     responses: Vec<(u16, String, Vec<u8>)>,
 ) -> (String, std::thread::JoinHandle<()>) {
+    serve_test_responses(
+        responses
+            .into_iter()
+            .map(|(status, headers, body)| TestResponse {
+                status,
+                headers,
+                declared_length: body.len(),
+                body,
+                expected_resume: None,
+            })
+            .collect(),
+    )
+}
+
+#[derive(Clone)]
+pub(crate) struct TestResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: String,
+    pub(crate) declared_length: usize,
+    pub(crate) body: Vec<u8>,
+    pub(crate) expected_resume: Option<usize>,
+}
+
+impl TestResponse {
+    pub(crate) fn ena_file(bytes: &[u8], sent: usize) -> Self {
+        Self {
+            status: 200,
+            headers: "ETag: \"ena-fixture\"\r\n".to_owned(),
+            declared_length: bytes.len(),
+            body: bytes[..sent].to_vec(),
+            expected_resume: None,
+        }
+    }
+
+    pub(crate) fn ena_resume(bytes: &[u8], offset: usize) -> Self {
+        Self {
+            status: 206,
+            headers: format!(
+                "ETag: \"ena-fixture\"\r\nContent-Range: bytes {offset}-{}/{}\r\n",
+                bytes.len() - 1,
+                bytes.len()
+            ),
+            declared_length: bytes.len() - offset,
+            body: bytes[offset..].to_vec(),
+            expected_resume: Some(offset),
+        }
+    }
+}
+
+pub(crate) fn serve_test_responses(
+    responses: Vec<TestResponse>,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/reads", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for (status, headers, body) in responses {
+        for response in responses {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -63,20 +116,149 @@ pub(super) fn serve_owned(
                 .set_write_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
             let mut request = io::BufReader::new(stream.try_clone().unwrap());
+            let mut received_headers = Vec::new();
             loop {
                 let mut line = String::new();
                 assert!(request.read_line(&mut line).unwrap() > 0);
                 if line == "\r\n" {
                     break;
                 }
+                received_headers.push(line.to_ascii_lowercase());
             }
-            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n", body.len()).unwrap();
+            if let Some(offset) = response.expected_resume {
+                assert!(received_headers.contains(&format!("range: bytes={offset}-\r\n")));
+                assert!(
+                    received_headers
+                        .iter()
+                        .any(|header| header == "if-range: \"ena-fixture\"\r\n")
+                );
+                assert!(
+                    received_headers
+                        .iter()
+                        .any(|header| header == "accept-encoding: identity\r\n")
+                );
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {} Test\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+                response.status, response.declared_length, response.headers
+            )
+            .unwrap();
             // Refusal or a malformed eager header can close the connection
             // before all bytes are sent; these fixtures intentionally allow it.
-            let _ = stream.write_all(&body);
+            let _ = stream.write_all(&response.body);
         }
     });
     (url, server)
+}
+
+#[test]
+fn ena_resume_never_reads_bad_responses_after_exhausting_retries() {
+    let bytes = b"original file bytes";
+    let offset = 6;
+    for defect in ["range", "etag", "full", "unsatisfiable"] {
+        let mut resumed = TestResponse::ena_resume(bytes, offset);
+        match defect {
+            "range" => resumed.headers = resumed.headers.replace("bytes 6-", "bytes 7-"),
+            "etag" => resumed.headers = resumed.headers.replace("ena-fixture", "different"),
+            "full" => resumed.status = 200,
+            _ => resumed.status = 416,
+        }
+        let mut responses = vec![TestResponse::ena_file(bytes, offset)];
+        responses.extend(std::iter::repeat_n(resumed, usize::from(MAX_RETRIES)));
+        let (url, server) = serve_test_responses(responses);
+        let mut stats = EnaDownloadStats::default();
+        let mut output = Vec::new();
+        let mut reader = EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats).unwrap();
+        let error = reader.read_to_end(&mut output).unwrap_err();
+        drop(reader);
+        assert!(error.to_string().contains("ENA"), "{error}");
+        assert_eq!(output, &bytes[..offset]);
+        assert_eq!(
+            serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+            Some(u64::from(MAX_RETRIES))
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn ena_initial_length_mismatch_exhausts_retries_before_delivering_bytes() {
+    let short = TestResponse::ena_file(b"short copy", 10);
+    let (url, server) = serve_test_responses(vec![short; usize::from(MAX_RETRIES) + 1]);
+    let mut stats = EnaDownloadStats::default();
+    let error = EnaDownload::open(&url, Some(50), &mut stats).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("expected 50 bytes from fastq_bytes")
+    );
+    let stats = serde_yaml_ng::to_value(&stats).unwrap();
+    assert_eq!(stats["retries"].as_u64(), Some(u64::from(MAX_RETRIES)));
+    assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(0));
+    server.join().unwrap();
+}
+
+#[test]
+fn ena_renews_retry_budget_after_sustained_progress() {
+    let initial_offset = 6;
+    let progress = RETRY_PROGRESS_BYTES as usize;
+    let resumed_offset = initial_offset + progress;
+    let bytes: Vec<_> = (0..resumed_offset + 37).map(|i| (i % 251) as u8).collect();
+    let mut responses = vec![TestResponse::ena_file(&bytes, initial_offset)];
+    let refusal = TestResponse {
+        status: 503,
+        headers: String::new(),
+        declared_length: 0,
+        body: Vec::new(),
+        expected_resume: Some(initial_offset),
+    };
+    responses.extend(std::iter::repeat_n(refusal, usize::from(MAX_RETRIES - 1)));
+    let mut partial = TestResponse::ena_resume(&bytes, initial_offset);
+    partial.body.truncate(progress);
+    responses.push(partial);
+    responses.push(TestResponse::ena_resume(&bytes, resumed_offset));
+
+    let (url, server) = serve_test_responses(responses);
+    let mut stats = EnaDownloadStats::default();
+    let mut downloaded = Vec::new();
+    EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats)
+        .unwrap()
+        .read_to_end(&mut downloaded)
+        .unwrap();
+    assert_eq!(downloaded, bytes);
+    assert_eq!(
+        serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+        Some(u64::from(MAX_RETRIES) + 1)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn ena_small_progress_between_drops_still_exhausts_retry_budget() {
+    let bytes = b"repeatedly interrupted body";
+    let mut responses = vec![TestResponse::ena_file(bytes, 1)];
+    for offset in 1..=usize::from(MAX_RETRIES) {
+        let mut partial = TestResponse::ena_resume(bytes, offset);
+        partial.body.truncate(1);
+        responses.push(partial);
+    }
+
+    let (url, server) = serve_test_responses(responses);
+    let mut stats = EnaDownloadStats::default();
+    let mut downloaded = Vec::new();
+    assert!(
+        EnaDownload::open(&url, Some(bytes.len() as u64), &mut stats)
+            .unwrap()
+            .read_to_end(&mut downloaded)
+            .is_err()
+    );
+    assert_eq!(downloaded, bytes[..usize::from(MAX_RETRIES) + 1]);
+    assert_eq!(
+        serde_yaml_ng::to_value(&stats).unwrap()["retries"].as_u64(),
+        Some(u64::from(MAX_RETRIES))
+    );
+    server.join().unwrap();
 }
 
 #[test]

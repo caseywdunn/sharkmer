@@ -36,6 +36,7 @@ mod distance;
 mod graph;
 mod paths;
 mod primers;
+pub(crate) use primers::PrimerEvidence;
 mod pruning;
 #[cfg(test)]
 mod repeat_tests;
@@ -363,8 +364,34 @@ pub struct PcrOutcome {
         crate::kmer::budget::collections::BudgetVec<SequenceAnnotation>,
     /// Short description of why no product was found (None if successful)
     pub failure_reason: Option<BudgetString>,
+    pub(crate) primer_kmer_evidence: Option<PrimerEvidence>,
     pub threshold_diagnostics: BudgetVec<PcrThresholdDiagnostic>,
     pub(crate) uncertain_products: Option<UncertainProducts>,
+}
+
+impl PcrOutcome {
+    /// Record a target failure before an assembly result was completed.
+    pub(crate) fn failed(
+        reason: std::fmt::Arguments<'_>,
+        emit_uncertain: bool,
+        limits: WithheldDiagnosticLimits,
+        result_budget: Option<&Arc<ResourceBudget>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            failure_reason: Some(BudgetString::format(
+                reason,
+                result_budget,
+                MemoryClass::RetainedResults,
+            )?),
+            primer_kmer_evidence: None,
+            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
+            uncertain_products: emit_uncertain.then(|| {
+                UncertainProducts::empty(inclusive_sequence_limits(limits), result_budget)
+            }),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -428,6 +455,7 @@ pub(crate) struct WithheldPathRecord {
     pub(crate) oriented_sequence: BudgetString,
     pub(crate) sequence_sha256: BudgetString,
     pub(crate) sequence_length: usize,
+    pub(crate) min_kmer_count: u64,
     pub(crate) node_visit_limit: usize,
     pub(crate) max_observed_node_visits: usize,
     pub(crate) omitted_self_loop_marker_occurrences: usize,
@@ -485,6 +513,7 @@ impl TryClone for WithheldPathRecord {
             oriented_sequence: TryClone::try_clone(&self.oriented_sequence)?,
             sequence_sha256: TryClone::try_clone(&self.sequence_sha256)?,
             sequence_length: TryClone::try_clone(&self.sequence_length)?,
+            min_kmer_count: self.min_kmer_count,
             node_visit_limit: TryClone::try_clone(&self.node_visit_limit)?,
             max_observed_node_visits: TryClone::try_clone(&self.max_observed_node_visits)?,
             omitted_self_loop_marker_occurrences: TryClone::try_clone(
@@ -540,6 +569,7 @@ impl TryClone for PcrThresholdDiagnostic {
             threshold: TryClone::try_clone(&self.threshold)?,
             connectivity_found: TryClone::try_clone(&self.connectivity_found)?,
             node_budget_reached: TryClone::try_clone(&self.node_budget_reached)?,
+            node_budget_extension: self.node_budget_extension,
             scc_evaluated: TryClone::try_clone(&self.scc_evaluated)?,
             path_search_evaluated: TryClone::try_clone(&self.path_search_evaluated)?,
             omitted_self_loop_nodes: TryClone::try_clone(&self.omitted_self_loop_nodes)?,
@@ -549,6 +579,7 @@ impl TryClone for PcrThresholdDiagnostic {
             path_quota_reached: TryClone::try_clone(&self.path_quota_reached)?,
             end_below_min_length: TryClone::try_clone(&self.end_below_min_length)?,
             max_length_reached: TryClone::try_clone(&self.max_length_reached)?,
+            length_diagnostics: self.length_diagnostics,
             completed_candidate_paths: TryClone::try_clone(&self.completed_candidate_paths)?,
             eligible_candidate_paths: TryClone::try_clone(&self.eligible_candidate_paths)?,
             withheld_candidate_paths: TryClone::try_clone(&self.withheld_candidate_paths)?,
@@ -615,6 +646,8 @@ pub struct PcrThresholdDiagnostic {
     pub threshold: u64,
     pub connectivity_found: bool,
     pub node_budget_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_budget_extension: Option<graph::NodeBudgetExtension>,
     pub scc_evaluated: bool,
     pub path_search_evaluated: bool,
     pub omitted_self_loop_nodes: usize,
@@ -624,6 +657,8 @@ pub struct PcrThresholdDiagnostic {
     pub path_quota_reached: bool,
     pub end_below_min_length: bool,
     pub max_length_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_diagnostics: Option<paths::LengthDiagnostics>,
     pub completed_candidate_paths: usize,
     pub eligible_candidate_paths: usize,
     pub withheld_candidate_paths: usize,
@@ -635,6 +670,51 @@ pub struct PcrThresholdDiagnostic {
     pub failure_reason: Option<BudgetString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) withheld_path_diagnostics: Option<WithheldPathDiagnostics>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ThresholdSummary<'a> {
+    threshold: u64,
+    connectivity_found: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    path_search_evaluated: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    node_budget_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_budget_extension: Option<graph::NodeBudgetExtension>,
+    #[serde(skip_serializing_if = "is_false")]
+    dfs_limit_reached: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    path_quota_reached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_diagnostics: Option<paths::LengthDiagnostics>,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    completed_candidate_paths: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    withheld_candidate_paths: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    generated_products: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<&'a str>,
+}
+
+impl PcrThresholdDiagnostic {
+    pub(crate) fn compact_summary(&self) -> ThresholdSummary<'_> {
+        ThresholdSummary {
+            threshold: self.threshold,
+            connectivity_found: self.connectivity_found,
+            path_search_evaluated: self.path_search_evaluated,
+            node_budget_reached: self.node_budget_reached,
+            node_budget_extension: self.node_budget_extension,
+            dfs_limit_reached: self.dfs_limit_reached,
+            path_quota_reached: self.path_quota_reached,
+            length_diagnostics: self.length_diagnostics,
+            completed_candidate_paths: self.completed_candidate_paths,
+            withheld_candidate_paths: self.withheld_candidate_paths,
+            generated_products: self.generated_products,
+            failure_reason: self.failure_reason.as_deref(),
+        }
+    }
 }
 
 fn partition_cap(total: usize, gene_index: usize, gene_count: usize) -> usize {
@@ -1054,6 +1134,7 @@ fn evaluate_threshold_graph(
         threshold: min_count,
         connectivity_found: true,
         node_budget_reached: false,
+        node_budget_extension: None,
         scc_evaluated: true,
         path_search_evaluated: true,
         omitted_self_loop_nodes,
@@ -1063,6 +1144,10 @@ fn evaluate_threshold_graph(
         path_quota_reached: path_search.path_limit_reached,
         end_below_min_length: path_search.end_below_min_length,
         max_length_reached: path_search.max_length_reached,
+        length_diagnostics: path_search
+            .length_diagnostics
+            .observed()
+            .then_some(path_search.length_diagnostics),
         completed_candidate_paths: path_search.completed_candidate_path_count,
         eligible_candidate_paths: path_search.eligible_candidate_path_count,
         withheld_candidate_paths: path_search.withheld_candidate_path_count,
@@ -1087,10 +1172,21 @@ fn evaluate_threshold_graph(
                 "DFS state limit reached before a valid amplicon was found"
             } else if path_search.path_limit_reached {
                 "path limit reached before a valid amplicon was found"
-            } else if path_search.end_below_min_length || path_search.max_length_reached {
-                "connectivity found but no path satisfied the requested length range"
             } else {
-                "connectivity found but no start-to-end path remained after pruning"
+                match (
+                    path_search.length_diagnostics.below_min_length.is_some(),
+                    path_search.length_diagnostics.above_max_length.is_some(),
+                ) {
+                    (true, true) => "completed paths fell outside the requested length range",
+                    (true, false) => "completed paths were shorter than min-length",
+                    (false, true) => "completed paths were longer than max-length",
+                    (false, false) if path_search.max_length_reached => {
+                        "search reached max-length before an end primer was found"
+                    }
+                    (false, false) => {
+                        "connectivity found but no start-to-end path remained after pruning"
+                    }
+                }
             };
         diagnostic.failure_reason = Some(BudgetString::from_str(
             failure_reason,
@@ -1185,60 +1281,55 @@ pub(crate) fn do_pcr_with_graph_budget(
     };
 
     if params.max_length < kmer_counts.get_k() {
-        return Ok(PcrOutcome {
-            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            failure_reason: Some(BudgetString::format(
-                format_args!(
-                    "max-length {} is shorter than k-mer length {}",
-                    params.max_length,
-                    kmer_counts.get_k()
-                ),
-                result_budget,
-                MemoryClass::RetainedResults,
-            )?),
-            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            uncertain_products: params
-                .emit_uncertain
-                .then(|| UncertainProducts::empty(emission_limits, result_budget)),
-        });
+        return PcrOutcome::failed(
+            format_args!(
+                "max-length {} is shorter than k-mer length {}",
+                params.max_length,
+                kmer_counts.get_k()
+            ),
+            params.emit_uncertain,
+            withheld_diagnostic_limits,
+            result_budget,
+        );
     }
 
     gene_info!(params.gene_name, "Preprocessing primers");
-    let (forward_primer_kmers, reverse_primer_kmers) =
+    let (forward_primer_kmers, reverse_primer_kmers, primer_kmer_evidence) =
         primers::get_primer_kmers(params, kmer_counts, graph_budget)?;
 
-    let fwd_missing = forward_primer_kmers.is_empty();
-    let rev_missing = reverse_primer_kmers.is_empty();
-    if fwd_missing || rev_missing {
-        let which = match (fwd_missing, rev_missing) {
-            (true, true) => "forward and reverse primers",
-            (true, false) => "forward primer",
-            (false, true) => "reverse primer",
-            _ => unreachable!(),
-        };
-        gene_info!(
-            params.gene_name,
-            "Binding sites were not found for the {}. Abandoning PCR.",
-            which
-        );
-        gene_info!(
-            params.gene_name,
-            "Suggested actions: optimize primer sequence, or increase the number of reads."
-        );
-        return Ok(PcrOutcome {
-            records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            failure_reason: Some(BudgetString::format(
-                format_args!("{} not found", which),
+    if forward_primer_kmers.is_empty() || reverse_primer_kmers.is_empty() {
+        let forward = forward_primer_kmers
+            .is_empty()
+            .then(|| primer_kmer_evidence.forward.missing_seed_reason());
+        let reverse = reverse_primer_kmers
+            .is_empty()
+            .then(|| primer_kmer_evidence.reverse.missing_seed_reason());
+        let failed = |reason| {
+            PcrOutcome::failed(
+                reason,
+                params.emit_uncertain,
+                withheld_diagnostic_limits,
                 result_budget,
-                MemoryClass::RetainedResults,
-            )?),
-            threshold_diagnostics: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
-            uncertain_products: params
-                .emit_uncertain
-                .then(|| UncertainProducts::empty(emission_limits, result_budget)),
-        });
+            )
+        };
+        let mut outcome = match (forward, reverse) {
+            (Some(fwd), Some(rev)) if fwd == rev => {
+                failed(format_args!("forward and reverse primers {fwd}"))
+            }
+            (Some(fwd), Some(rev)) => {
+                failed(format_args!("forward primer {fwd}, reverse primer {rev}"))
+            }
+            (Some(fwd), None) => failed(format_args!("forward primer {fwd}")),
+            (None, Some(rev)) => failed(format_args!("reverse primer {rev}")),
+            (None, None) => unreachable!("At least one primer is missing seeds"),
+        }?;
+        gene_info!(
+            params.gene_name,
+            "Primer seed selection stopped because {}.",
+            outcome.failure_reason.as_deref().unwrap_or_default()
+        );
+        outcome.primer_kmer_evidence = Some(primer_kmer_evidence);
+        return Ok(outcome);
     }
 
     // Log forward primer kmers for diagnostics
@@ -1388,7 +1479,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         // Unified bidirectional extension: processes forward and reverse
         // seeds in one pass with an interleaved frontier. Symmetric — swapping
         // forward/reverse primer labels doesn't change behavior.
-        let (final_graph, _final_lookup, found, extension_repeat_markers, node_budget_reached) =
+        let (final_graph, _final_lookup, found, extension_repeat_markers, node_budget_extension) =
             graph::extend_graph(
                 fresh_graph,
                 fresh_lookup,
@@ -1401,6 +1492,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         // Extension lookup is not used by pruning, threading or path search.
         // Release its owned table before their transient resize peaks.
         drop(_final_lookup);
+        let node_budget_reached = node_budget_extension.is_some();
         if !found {
             let threshold_failure = if node_budget_reached {
                 "node budget exceeded"
@@ -1416,6 +1508,7 @@ pub(crate) fn do_pcr_with_graph_budget(
                 threshold: *min_count,
                 connectivity_found: false,
                 node_budget_reached,
+                node_budget_extension,
                 omitted_self_loop_nodes: extension_repeat_markers.omitted_self_loop_sub_kmers.len(),
                 retained_collision_edges: extension_repeat_markers.retained_collision_edges.len(),
                 failure_reason: Some(BudgetString::from_str(
@@ -1444,6 +1537,7 @@ pub(crate) fn do_pcr_with_graph_budget(
             result_budget,
         )?;
         evaluation.diagnostic.node_budget_reached = node_budget_reached;
+        evaluation.diagnostic.node_budget_extension = node_budget_extension;
 
         if !evaluation.records.is_empty() {
             gene_info!(
@@ -1554,6 +1648,7 @@ pub(crate) fn do_pcr_with_graph_budget(
             records: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
             sequence_annotations: BudgetVec::in_class(result_budget, MemoryClass::RetainedResults),
             failure_reason,
+            primer_kmer_evidence: Some(primer_kmer_evidence),
             threshold_diagnostics,
             uncertain_products,
         });
@@ -1618,6 +1713,7 @@ pub(crate) fn do_pcr_with_graph_budget(
         records,
         sequence_annotations,
         failure_reason: None,
+        primer_kmer_evidence: Some(primer_kmer_evidence),
         threshold_diagnostics,
         uncertain_products,
     })
@@ -2465,7 +2561,7 @@ mod tests {
 
         let filtered = kmer_counts.filtered_view(1);
 
-        let (forward_primer_kmers, reverse_primer_kmers) =
+        let (forward_primer_kmers, reverse_primer_kmers, _) =
             primers::get_primer_kmers(&params, &filtered, None).unwrap();
 
         assert_eq!(forward_primer_kmers.len(), 1);

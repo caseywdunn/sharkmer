@@ -1,7 +1,6 @@
 use crate::input_identity::{IdentityWorkerSummary, IdentityWriter, SelectedDigest};
 use crate::kmer::adaptive::{AdaptiveCountBuilder, AdaptiveStore};
 use crate::kmer::budget::collections::BudgetVec;
-use crate::kmer::budget::text::BudgetString;
 use crate::kmer::budget::{
     DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceLimits,
 };
@@ -39,6 +38,10 @@ pub(crate) use ena::preview_budget as metadata_preview_budget;
 pub(crate) use ena::sample_name as resolve_input_sample;
 pub(crate) use ena::{EnaResult, get_ena_fastq_urls};
 
+mod provenance;
+use provenance::HeaderFormat;
+pub(crate) use provenance::ReadProvenance;
+
 mod resources;
 #[cfg(test)]
 use resources::{CounterLayout, CounterPlan};
@@ -50,8 +53,8 @@ pub(crate) enum ReadSourcePlan {
     LocalFiles(Vec<PathBuf>),
     /// Remote files cached locally (paths to cached files)
     CachedRemote(Vec<PathBuf>),
-    /// Remote files that must be re-downloaded (URLs)
-    UncachedRemote(BudgetVec<BudgetString>),
+    /// Remote files that must be re-downloaded
+    UncachedRemote(BudgetVec<ena::EnaFile>),
     /// Cannot re-read (stdin or replay otherwise unavailable)
     Unavailable,
 }
@@ -62,6 +65,7 @@ pub(crate) struct ReadPlan {
     pub(crate) paired: bool,
     pub(crate) max_reads: u64,
     pub(crate) replay: Option<ReplayInput>,
+    pub(crate) ena_download: crate::http::EnaDownloadStats,
 }
 
 /// Replay ownership keeps its directory until the file has been removed.
@@ -172,27 +176,29 @@ pub(crate) fn write_fasta_fields(
 
 /// Validate a FASTQ record (4 lines). Returns an error if the record is malformed.
 fn validate_fastq_record(
-    header: &str,
+    header: &[u8],
     _sequence: &str,
     separator: &str,
     quality: &str,
     sequence_len: usize,
     record_num: u64,
 ) -> Result<()> {
-    if header.starts_with('>') {
+    if header.starts_with(b">") {
         bail!(
             "Input appears to be FASTA format, not FASTQ (record {} starts with '>'). \
              sharkmer requires FASTQ input with quality scores.",
             record_num + 1,
         );
     }
-    ensure!(
-        header.starts_with('@'),
-        "FASTQ record {} has invalid header (expected '@', got '{}'): {}",
-        record_num + 1,
-        header.chars().next().unwrap_or(' '),
-        header,
-    );
+    if !header.starts_with(b"@") {
+        let header = String::from_utf8_lossy(header);
+        bail!(
+            "FASTQ record {} has invalid header (expected '@', got '{}'): {}",
+            record_num + 1,
+            header.chars().next().unwrap_or(' '),
+            header,
+        );
+    }
     ensure!(
         separator.starts_with('+'),
         "FASTQ record {} has invalid separator line (expected '+', got '{}'): {}",
@@ -217,6 +223,7 @@ pub(crate) struct FastqReadState {
     pub(crate) seqs: Vec<String>,
     pub(crate) n_reads_read: u64,
     pub(crate) n_bases_read: u64,
+    pub(crate) read_provenance: ReadProvenance,
     direct: Option<DirectCounter>,
 }
 
@@ -957,9 +964,7 @@ impl FinalCounts {
 }
 
 /// Build a context-rich error message for an I/O error that occurred mid-stream
-/// during FASTQ reading. Distinguishes abrupt connection drops (the common ENA
-/// failure mode) from actual FASTQ parse issues, and suggests the cache as a
-/// workaround when streaming fails.
+/// during FASTQ reading. Provides rerun and cache guidance after a remote drop.
 pub(crate) fn stream_io_error(
     line_role: &str,
     err: &std::io::Error,
@@ -982,9 +987,8 @@ pub(crate) fn stream_io_error(
         if is_remote {
             anyhow::anyhow!(
                 "Stream from {} dropped while reading {} line of record {} (I/O error: {} — kind {:?}).\n\
-                 This is usually a transient network interruption, not a bad FASTQ file.\n\
-                 Retry the run. If it repeats, use the read cache (the default for --ena); \
-                 cached downloads are verified by SHA-256 and do not suffer mid-stream drops.",
+                 Retry the run. Completed read-cache entries can be reused on reruns. \
+                 Concurrent jobs can each use a separate --cache-dir to avoid waiting for a shared cache.",
                 source_name,
                 line_role,
                 n_reads_read + 1,
@@ -1036,66 +1040,11 @@ fn read_fastq<R: BufRead>(
             progress,
         );
     }
-    let mut lines = reader.lines();
+    let mut reader = reader;
+    let mut header = LegacyFastqHeader::default();
     let n_chunks = state.chunks.len();
 
-    while let Some(header_result) = lines.next() {
-        // Read 4 lines for one FASTQ record
-        let header = header_result
-            .map_err(|e| stream_io_error("header", &e, source_name, state.n_reads_read))?;
-
-        let sequence = match lines.next() {
-            Some(line) => {
-                line.map_err(|e| stream_io_error("sequence", &e, source_name, state.n_reads_read))?
-            }
-            None => bail!(
-                "Truncated FASTQ record at record {} in {}: missing sequence line",
-                state.n_reads_read + 1,
-                source_name,
-            ),
-        };
-
-        let separator = match lines.next() {
-            Some(line) => {
-                line.map_err(|e| stream_io_error("separator", &e, source_name, state.n_reads_read))?
-            }
-            None => bail!(
-                "Truncated FASTQ record at record {} in {}: missing separator line",
-                state.n_reads_read + 1,
-                source_name,
-            ),
-        };
-
-        let quality = match lines.next() {
-            Some(line) => {
-                line.map_err(|e| stream_io_error("quality", &e, source_name, state.n_reads_read))?
-            }
-            None => bail!(
-                "Truncated FASTQ record at record {} in {}: missing quality line",
-                state.n_reads_read + 1,
-                source_name,
-            ),
-        };
-
-        // Validate the record
-        let should_validate = state.n_reads_read == 0
-            || (validate_every > 0 && state.n_reads_read % validate_every == 0);
-        if should_validate {
-            validate_fastq_record(
-                &header,
-                &sequence,
-                &separator,
-                &quality,
-                sequence.len(),
-                state.n_reads_read,
-            )?;
-        }
-
-        // Process the sequence
-        state.n_bases_read += sequence.len() as u64;
-        state.seqs.push(sequence);
-        state.n_reads_read += 1;
-
+    while !read_one_fastq_record(&mut reader, &mut header, state, validate_every, source_name)? {
         // If we have read enough reads, ingest them into current chunk
         if state.n_reads_read % N_READS_PER_BATCH == 0 {
             drain_batch(state, n_chunks)?;
@@ -1125,12 +1074,13 @@ fn ingest_direct_record(
     validate_every: u64,
     source: &str,
     mate: Mate,
+    header_format: &mut Option<HeaderFormat>,
 ) -> Result<()> {
     let should_validate =
         state.n_reads_read == 0 || (validate_every > 0 && state.n_reads_read % validate_every == 0);
     if should_validate {
         validate_fastq_record(
-            std::str::from_utf8(fields[0])?,
+            fields[0],
             std::str::from_utf8(fields[1])?,
             std::str::from_utf8(fields[2])?,
             std::str::from_utf8(fields[3])?,
@@ -1151,6 +1101,7 @@ fn ingest_direct_record(
         .as_mut()
         .context("Missing direct counter")?
         .ingest(fields, source, state.n_reads_read, mate)?;
+    state.read_provenance.observe(header_format, fields[0]);
     state.n_reads_read = records;
     state.n_bases_read = bases;
     Ok(())
@@ -1165,6 +1116,7 @@ fn read_fastq_direct<R: BufRead>(
     progress: &ProgressBar,
 ) -> Result<bool> {
     let mut reader = direct_reader(reader, state)?;
+    let mut header_format = None;
     while reader.next(source, state.n_reads_read)? {
         ingest_direct_record(
             reader.fields(),
@@ -1172,6 +1124,7 @@ fn read_fastq_direct<R: BufRead>(
             validate_every,
             source,
             Mate::Unpaired,
+            &mut header_format,
         )?;
         if state.n_reads_read % N_READS_PER_BATCH == 0 {
             progress.set_position(state.n_reads_read);
@@ -1197,18 +1150,34 @@ fn read_fastq_paired_direct<R1: BufRead, R2: BufRead>(
 ) -> Result<bool> {
     let mut reader1 = direct_reader(reader1, state)?;
     let mut reader2 = direct_reader(reader2, state)?;
+    let mut format1 = None;
+    let mut format2 = None;
     let mut counts = [0u64; 2];
     loop {
         if !reader1.next(source1, state.n_reads_read)? {
             // Preserve the released selection at uneven EOF: the first extra
             // record from the longer file is included before the warning.
             if reader2.next(source2, state.n_reads_read)? {
-                ingest_direct_record(reader2.fields(), state, validate_every, source2, Mate::R2)?;
+                ingest_direct_record(
+                    reader2.fields(),
+                    state,
+                    validate_every,
+                    source2,
+                    Mate::R2,
+                    &mut format2,
+                )?;
                 counts[1] += 1;
             }
             break;
         }
-        ingest_direct_record(reader1.fields(), state, validate_every, source1, Mate::R1)?;
+        ingest_direct_record(
+            reader1.fields(),
+            state,
+            validate_every,
+            source1,
+            Mate::R1,
+            &mut format1,
+        )?;
         counts[0] += 1;
         if state.n_reads_read % N_READS_PER_BATCH == 0 {
             progress.set_position(state.n_reads_read);
@@ -1219,7 +1188,14 @@ fn read_fastq_paired_direct<R1: BufRead, R2: BufRead>(
         if !reader2.next(source2, state.n_reads_read)? {
             break;
         }
-        ingest_direct_record(reader2.fields(), state, validate_every, source2, Mate::R2)?;
+        ingest_direct_record(
+            reader2.fields(),
+            state,
+            validate_every,
+            source2,
+            Mate::R2,
+            &mut format2,
+        )?;
         counts[1] += 1;
         if state.n_reads_read % N_READS_PER_BATCH == 0 {
             progress.set_position(state.n_reads_read);
@@ -1261,6 +1237,7 @@ pub(crate) fn ingest_reads(
 ) -> Result<(FastqReadState, u64, u64, u64, ReadPlan)> {
     let start = std::time::Instant::now();
     info!("Ingesting reads...");
+    let provenance_budget = prepared.result_budget().cloned();
     let (args, direct, replay_requested, workspace_root) = prepared.start()?;
     let k = args.k;
     // Legacy chunks retain their separate analysis path.
@@ -1278,6 +1255,7 @@ pub(crate) fn ingest_reads(
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        read_provenance: ReadProvenance::new(provenance_budget.as_ref(), !args.no_read_provenance),
         direct,
     };
 
@@ -1339,6 +1317,7 @@ pub(crate) fn ingest_reads(
 
     // Track the input source for Pass 2 re-reading
     let mut read_source_plan = ReadSourcePlan::Unavailable;
+    let mut ena_download = crate::http::EnaDownloadStats::default();
 
     if let Some(accession) = &args.ena {
         // Stream reads from ENA (use cached result if available)
@@ -1351,8 +1330,9 @@ pub(crate) fn ingest_reads(
         };
         let mut cached_paths: Vec<PathBuf> = Vec::new();
         let mut is_cached = false;
-        for url in &ena_result.urls {
-            let reader: Box<dyn BufRead> = if let Some(cache) = cache_config {
+        for remote in &ena_result.files {
+            let url = &remote.url;
+            let reader: Box<dyn BufRead + '_> = if let Some(cache) = cache_config {
                 // Use cache: lookup or download
                 let cached = if let Some(counter) = &state.direct {
                     cache.lookup_bounded(url, max_reads, &counter.budget)?
@@ -1366,16 +1346,17 @@ pub(crate) fn ingest_reads(
                     }
                     None => {
                         info!("Cache miss for {}, downloading...", url);
-                        if let Some(counter) = &state.direct {
-                            cache.download_to_cache_bounded(
-                                url,
-                                max_reads,
-                                counter.record_bytes,
-                                &counter.budget,
-                            )?
-                        } else {
-                            cache.download_to_cache(url, max_reads)?
-                        }
+                        let resources = state
+                            .direct
+                            .as_ref()
+                            .map(|counter| (counter.record_bytes, &counter.budget));
+                        cache.download_ena(
+                            url,
+                            remote.expected_bytes,
+                            max_reads,
+                            resources,
+                            &mut ena_download,
+                        )?
                     }
                 };
                 cached_paths.push(local_path.clone());
@@ -1391,7 +1372,8 @@ pub(crate) fn ingest_reads(
                 // No cache: stream directly
                 info!("Streaming from {} (no cache)...", url);
                 let response =
-                    crate::http::get(url).with_context(|| format!("Failed to download {}", url))?;
+                    crate::http::EnaDownload::open(url, remote.expected_bytes, &mut ena_download)
+                        .with_context(|| format!("Failed to download {}", url))?;
                 Box::new(crate::codec::Decoder::new(
                     response,
                     state.direct.as_ref().map(|counter| &counter.budget),
@@ -1413,7 +1395,7 @@ pub(crate) fn ingest_reads(
             ReadSourcePlan::CachedRemote(cached_paths)
         } else {
             warn!("Read threading will require re-downloading reads from ENA (no cache)");
-            ReadSourcePlan::UncachedRemote(ena_result.urls)
+            ReadSourcePlan::UncachedRemote(ena_result.files)
         };
     } else if let Some(input_files) = &args.input {
         if args.paired {
@@ -1557,6 +1539,7 @@ pub(crate) fn ingest_reads(
         source: read_source_plan,
         paired: args.paired,
         max_reads,
+        ena_download,
     };
 
     Ok((
@@ -1628,8 +1611,8 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
             progress,
         );
     }
-    let mut lines1 = reader1.lines();
-    let mut lines2 = reader2.lines();
+    let (mut reader1, mut reader2) = (reader1, reader2);
+    let (mut header1, mut header2) = (LegacyFastqHeader::default(), LegacyFastqHeader::default());
     let n_chunks = state.chunks.len();
     let mut r1_records: u64 = 0;
     let mut r2_records: u64 = 0;
@@ -1637,11 +1620,23 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
 
     loop {
         // Read one record from R1
-        let r1_done = read_one_fastq_record(&mut lines1, state, validate_every, source1_name)?;
+        let r1_done = read_one_fastq_record(
+            &mut reader1,
+            &mut header1,
+            state,
+            validate_every,
+            source1_name,
+        )?;
         if r1_done {
             // R1 exhausted. Verify R2 is also at EOF so we don't silently drop
             // unmatched R2 records (truncated R1, mismatched inputs).
-            let r2_extra = read_one_fastq_record(&mut lines2, state, validate_every, source2_name)?;
+            let r2_extra = read_one_fastq_record(
+                &mut reader2,
+                &mut header2,
+                state,
+                validate_every,
+                source2_name,
+            )?;
             mismatch_exit = !r2_extra;
             if !r2_extra {
                 r2_records += 1;
@@ -1659,7 +1654,13 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
         }
 
         // Read one record from R2
-        let r2_done = read_one_fastq_record(&mut lines2, state, validate_every, source2_name)?;
+        let r2_done = read_one_fastq_record(
+            &mut reader2,
+            &mut header2,
+            state,
+            validate_every,
+            source2_name,
+        )?;
         if r2_done {
             // R2 ended mid-pair: R1 already consumed one more record than R2.
             mismatch_exit = true;
@@ -1687,20 +1688,31 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
     Ok(false)
 }
 
-/// Read a single FASTQ record (4 lines) from a lines iterator.
-/// Returns true if EOF was reached (no more records).
+#[derive(Default)]
+struct LegacyFastqHeader {
+    bytes: Vec<u8>,
+    format: Option<HeaderFormat>,
+}
+
+/// Read an accepted legacy record, preserving its original read-name bytes.
+/// Returns true at EOF.
 fn read_one_fastq_record<R: BufRead>(
-    lines: &mut std::io::Lines<R>,
+    reader: &mut R,
+    input: &mut LegacyFastqHeader,
     state: &mut FastqReadState,
     validate_every: u64,
     source_name: &str,
 ) -> Result<bool> {
-    let header = match lines.next() {
-        Some(result) => {
-            result.map_err(|e| stream_io_error("header", &e, source_name, state.n_reads_read))?
-        }
-        None => return Ok(true), // EOF
-    };
+    input.bytes.clear();
+    if reader
+        .read_until(b'\n', &mut input.bytes)
+        .map_err(|e| stream_io_error("header", &e, source_name, state.n_reads_read))?
+        == 0
+    {
+        return Ok(true);
+    }
+    let header = crate::fastq::strip_line_ending(&input.bytes);
+    let mut lines = reader.lines();
 
     let sequence = match lines.next() {
         Some(line) => {
@@ -1739,7 +1751,7 @@ fn read_one_fastq_record<R: BufRead>(
         state.n_reads_read == 0 || (validate_every > 0 && state.n_reads_read % validate_every == 0);
     if should_validate {
         validate_fastq_record(
-            &header,
+            header,
             &sequence,
             &separator,
             &quality,
@@ -1748,6 +1760,7 @@ fn read_one_fastq_record<R: BufRead>(
         )?;
     }
 
+    state.read_provenance.observe(&mut input.format, header);
     state.n_bases_read += sequence.len() as u64;
     state.seqs.push(sequence);
     state.n_reads_read += 1;
@@ -1757,7 +1770,10 @@ fn read_one_fastq_record<R: BufRead>(
 
 /// Re-read FASTQ sequences for Pass 2 (read threading).
 /// Opens the same sources used in Pass 1 and collects sequences into `ReadRecord`s.
-pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<Vec<ReadRecord>> {
+pub(crate) fn reread_sequences(
+    plan: &mut ReadPlan,
+    show_progress: bool,
+) -> Result<Vec<ReadRecord>> {
     let start = std::time::Instant::now();
     info!("Pass 2: re-reading sequences for read threading...");
 
@@ -1768,15 +1784,19 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
     let files: Vec<PathBuf> = match &plan.source {
         ReadSourcePlan::LocalFiles(paths) => paths.clone(),
         ReadSourcePlan::CachedRemote(paths) => paths.clone(),
-        ReadSourcePlan::UncachedRemote(urls) => {
+        ReadSourcePlan::UncachedRemote(remotes) => {
             // Re-download to temporary cache paths
             warn!("Re-downloading reads for Pass 2 (use --cache-dir to avoid this)");
             let mut paths = Vec::new();
-            for url in urls {
+            for remote in remotes {
+                let url = &remote.url;
                 info!("Downloading {} for Pass 2...", url);
-                let response = ureq::get(url)
-                    .call()
-                    .with_context(|| format!("Failed to download {} for Pass 2", url))?;
+                let mut response = crate::http::EnaDownload::open(
+                    url,
+                    remote.expected_bytes,
+                    &mut plan.ena_download,
+                )
+                .with_context(|| format!("Failed to download {} for Pass 2", url))?;
                 // Create a unique temp file (random suffix) in the system temp
                 // directory. The NamedTempFile guard is kept alive in
                 // `_pass2_tempfiles` below so the file persists through Pass 2
@@ -1786,7 +1806,7 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
                     .suffix(".fastq.gz")
                     .tempfile()
                     .context("Failed to create temp file for Pass 2")?;
-                std::io::copy(&mut response.into_reader(), tmp.as_file_mut())
+                std::io::copy(&mut response, tmp.as_file_mut())
                     .context("Failed to write Pass 2 temp file")?;
                 paths.push(tmp.path().to_path_buf());
                 _pass2_tempfiles.push(tmp);
@@ -1829,15 +1849,14 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
         let reader2 = open_fastq_reader(&files[1])?;
         let name1 = files[0].to_string_lossy().to_string();
         let name2 = files[1].to_string_lossy().to_string();
-        let mut lines1 = reader1.lines();
-        let mut lines2 = reader2.lines();
+        let (mut reader1, mut reader2) = (reader1, reader2);
         let mut r1_records: u64 = 0;
         let mut r2_records: u64 = 0;
         let mismatch_exit: bool;
 
         'outer: loop {
             // Read R1
-            match read_sequence_only(&mut lines1)? {
+            match read_sequence_only(&mut reader1)? {
                 Some(seq) => {
                     records.push(ReadRecord {
                         sequence: seq,
@@ -1850,7 +1869,7 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
                 None => {
                     // R1 exhausted. Check whether R2 also reached EOF —
                     // if not, R2 has extra unmatched records.
-                    let r2_extra = read_sequence_only(&mut lines2)?.is_some();
+                    let r2_extra = read_sequence_only(&mut reader2)?.is_some();
                     mismatch_exit = r2_extra;
                     if r2_extra {
                         r2_records += 1; // counted so the warning numbers are meaningful
@@ -1865,7 +1884,7 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
             }
 
             // Read R2
-            match read_sequence_only(&mut lines2)? {
+            match read_sequence_only(&mut reader2)? {
                 Some(seq) => {
                     records.push(ReadRecord {
                         sequence: seq,
@@ -1898,10 +1917,9 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
     } else {
         // Unpaired: read files sequentially
         for file_path in &files {
-            let reader = open_fastq_reader(file_path)?;
-            let mut lines = reader.lines();
+            let mut reader = open_fastq_reader(file_path)?;
 
-            while let Some(seq) = read_sequence_only(&mut lines)? {
+            while let Some(seq) = read_sequence_only(&mut reader)? {
                 records.push(ReadRecord {
                     sequence: seq,
                     index,
@@ -1933,14 +1951,15 @@ pub(crate) fn reread_sequences(plan: &ReadPlan, show_progress: bool) -> Result<V
 
 /// Read a single FASTQ record and return only the sequence line.
 /// Returns None at EOF.
-fn read_sequence_only<R: BufRead>(lines: &mut std::io::Lines<R>) -> Result<Option<String>> {
-    // Header
-    match lines.next() {
-        Some(result) => {
-            result.context("Failed to read FASTQ header")?;
-        }
-        None => return Ok(None),
+fn read_sequence_only<R: BufRead>(reader: &mut R) -> Result<Option<String>> {
+    if reader
+        .skip_until(b'\n')
+        .context("Failed to read FASTQ header")?
+        == 0
+    {
+        return Ok(None);
     }
+    let mut lines = reader.lines();
     // Sequence
     let sequence = match lines.next() {
         Some(result) => result.context("Failed to read FASTQ sequence")?,
@@ -2247,6 +2266,7 @@ mod tests {
             seqs: Vec::new(),
             n_reads_read: 0,
             n_bases_read: 0,
+            read_provenance: ReadProvenance::new(None, true),
             direct: None,
         }
     }
@@ -2407,11 +2427,12 @@ mod tests {
 
         let ingested_sequences = read_sequences(&path, 0).unwrap().0;
         let replayed = reread_sequences(
-            &ReadPlan {
+            &mut ReadPlan {
                 replay: None,
                 source: ReadSourcePlan::CachedRemote(vec![path]),
                 paired: false,
                 max_reads: 0,
+                ena_download: Default::default(),
             },
             false,
         )

@@ -64,6 +64,16 @@ impl Fixture {
     }
 
     fn run(&self, directory: &Path, emit: bool, diagnose: bool) -> Output {
+        self.run_with_mode(directory, emit, diagnose, Some("full"))
+    }
+
+    fn run_with_mode(
+        &self,
+        directory: &Path,
+        emit: bool,
+        diagnose: bool,
+        mode: Option<&str>,
+    ) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sharkmer"));
         command.args(["-k", "19", "--threads", "1", "-s", SAMPLE, "-o"]);
         command.arg(directory);
@@ -75,6 +85,9 @@ impl Fixture {
         }
         if diagnose {
             command.arg("--diagnose-withheld-paths");
+        }
+        if let Some(mode) = mode {
+            command.args(["--stats", mode]);
         }
         command.arg(&self.input).output().unwrap()
     }
@@ -173,6 +186,66 @@ fn expected_files(emit: bool) -> Vec<String> {
         files.push(format!("{SAMPLE}_repeat.fasta"));
     }
     files
+}
+
+#[test]
+fn compact_default_and_full_stats_receipt_the_same_fasta() {
+    let fixture = Fixture::new();
+    let compact_dir = tempfile::tempdir().unwrap();
+    let full_dir = tempfile::tempdir().unwrap();
+    let output = fixture.run_with_mode(compact_dir.path(), true, false, None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stats_filename = format!("{SAMPLE}.stats.yaml");
+    let compact_path = compact_dir.path().join(&stats_filename);
+    let compact = read_yaml(&compact_path);
+    let full = fixture.run_success(full_dir.path(), true, false);
+    assert_eq!(compact["stats_mode"].as_str(), Some("compact"));
+    assert_eq!(full["stats_mode"].as_str(), Some("full"));
+    for name in ["repeat", "clean"] {
+        let compact_target = gene(&compact, name);
+        let full_target = gene(&full, name);
+        for field in [
+            "status",
+            "primer_kmer_evidence",
+            "failure_reason",
+            "product_lengths",
+            "sequence_annotations",
+        ] {
+            assert_eq!(compact_target[field], full_target[field]);
+        }
+        let filename = compact_target["output_file"].as_str().unwrap();
+        assert_eq!(
+            fs::read(compact_dir.path().join(filename)).unwrap(),
+            fs::read(full_dir.path().join(filename)).unwrap()
+        );
+    }
+    let compact_warning = &gene(&compact, "repeat")["uncertain_products"]["products"][0];
+    let full_warning = &gene(&full, "repeat")["uncertain_products"]["products"][0];
+    assert!(compact_warning["oriented_sequence"].is_null() && compact_warning["sources"].is_null());
+    assert!(
+        full_warning["oriented_sequence"].as_str().is_some()
+            && full_warning["sources"].as_sequence().is_some()
+    );
+    assert_eq!(
+        compact_warning["sequence_sha256"],
+        full_warning["sequence_sha256"]
+    );
+    assert_eq!(
+        compact_warning["assembly_status_causes"],
+        full_warning["assembly_status_causes"]
+    );
+    assert!(
+        fs::metadata(compact_path).unwrap().len()
+            < fs::metadata(full_dir.path().join(stats_filename))
+                .unwrap()
+                .len()
+    );
+    assert_manifest(compact_dir.path(), &compact, &expected_files(true));
+    assert_manifest(full_dir.path(), &full, &expected_files(true));
 }
 
 fn assert_sequence_annotations(directory: &Path, stats: &Value) {
@@ -347,13 +420,20 @@ fn assert_uncertain_agreement(directory: &Path, stats: &Value) {
     let excluded = uncertainty["excluded_standard_equivalent_path_records"]
         .as_u64()
         .unwrap();
-    assert_eq!(source_count, retained - excluded);
+    let withheld = uncertainty["output_limit_withheld_products"]
+        .as_u64()
+        .unwrap_or(0);
+    let withheld_sources = uncertainty["output_limit_withheld_source_paths"]
+        .as_u64()
+        .unwrap_or(0);
+    assert_eq!(source_count, retained - excluded - withheld_sources);
     assert_eq!(
         retained,
         excluded
             + uncertainty["exact_duplicate_path_records"]
                 .as_u64()
                 .unwrap()
+            + withheld
             + products.len() as u64
     );
 

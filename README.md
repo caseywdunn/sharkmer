@@ -121,6 +121,49 @@ The `--max-reads 1000000` argument indicates that the first million reads (indiv
 
 This analysis will generate one fasta file for each primer pair, named `{sample}_{gene}.fasta` (e.g., `Stenogorgia_casta_18S.fasta`). If no product was found, the fasta file is not generated. The fasta file can contain more than one sequence when multiple products are found. A YAML stats file (`{sample}.stats.yaml`) is also produced with run statistics, per-gene PCR results, and bounded diagnostics for each attempted coverage threshold. Threshold diagnostics record connectivity and search-limit observations, repeat-marker cause counts, and eligible or withheld complete candidate counts without serializing graph identifiers. A reached search quota records why enumeration stopped; it does not prove that another valid path exists beyond the quota.
 
+Sharkmer writes compact stats by default. Both `--stats compact` and
+`--stats full` report run and target summaries, product IDs and lengths,
+warning causes and hashes, and output manifest information. Compact stats
+omit detailed threshold and warning-source records and the duplicate copy
+of each warning sequence. Use `--stats full` for detailed diagnostics or
+scripts that read those fields from v4.0 stats. `stats_mode` identifies the
+selected format. FASTA is identical in both modes for the same analysis.
+
+`read_provenance` in the stats groups selected reads by instrument, run,
+flowcell, lane, and index when the original Illumina names provide them. It
+reports the format observed in the first read from each input that supplied
+selected reads. `example_header` holds up to 200 bytes of the first header.
+Inputs that start with stripped or unrecognized names contribute to
+`n_reads_unrecognized`. Within a recognized input, names that fail to parse
+contribute to `n_reads_unparsed`. The summary keeps up to 64 input formats
+and 64 groups. Reads in omitted groups contribute to `other` and set `truncated`.
+Use `--no-read-provenance` to skip collection and omit the header example.
+
+Both stats modes record each loaded panel in `pcr_panels`. The list includes
+its name, version, source, and the SHA-256 of the exact YAML bytes used by
+Sharkmer. The path gives the supplied filename or URL for external panels.
+The gene count reflects the active primer entries after deprecated entries
+are removed. A run that uses only individual primer specifications has an
+empty panel list. See the [panel provenance schema](schemas/stats/pcr-panels.json).
+
+Each target's `primer_kmer_evidence` reports `distinct_kmers`, `total_count`,
+`max_count`, and `kmers_at_or_above_min_count` for the `forward` and `reverse`
+primers, using the target's `min_count`. It counts each k-mer once per primer
+across both strands, including matches below the cutoff and matches at all
+allowed mismatch levels. The assembly seed limit does not cap these counts.
+The summary is omitted when primer evidence is unavailable. Use it to tell
+whether Sharkmer found no matching k-mers, found matches only below the
+cutoff, or found supported primer matches without a connecting path.
+
+Threshold `length_diagnostics` report observed paths that reached an end
+primer below `min_length` or above `max_length`. Each summary gives the
+observed count, the shortest and longest paths, and their minimum edge
+k-mer counts. A separate count reports paths that reached `max_length`
+without reaching an end primer. When that occurs and no in-range path was
+observed, a diagnostic search can look up to 256 bases farther, using up to
+8,192 traversal states or the configured DFS limit if lower. Search limits
+are reported in `long_path_search`. Out-of-range paths appear only in stats.
+
 Each FASTA header names the `sample` and `target`, gives a `sequence_index`,
 and reports the emitted base count as `sequence_length`. The target can be a
 spacer or a region spanning genes. The index numbers sequences within the
@@ -161,8 +204,11 @@ Stats count all delivered records in `n_products` and report separate
 `n_standard_products` (without warnings) and `n_uncertain_products` (with
 warnings) counts. These stats names are retained for compatibility. A target
 with only warning-bearing hypotheses has status `uncertain` and a normal
-output FASTA. The `uncertain_products` field preserves sequence hashes,
-warning causes, source paths, thresholds, and search/retention limits.
+output FASTA. Sharkmer emits up to eight distinct warning sequences per target.
+It ranks each sequence by the highest minimum edge k-mer count across its
+source paths and breaks ties by sequence. The `uncertain_products` field
+reports the limit, any sequences withheld by it, sequence hashes, warning
+causes, source paths, thresholds, and search limits.
 Its `marker_detail=complete` sources retain diagnostic identities and positions;
 `summary_only` sources retain cause counts while reporting omitted detail.
 Search and retention limits are reported for each target in stats and terminal
@@ -173,7 +219,8 @@ does not enumerate every repeat alternative. See
 
 For developer investigation, the hidden opt-in `--diagnose-withheld-paths` flag
 adds bounded current-run withheld sequences and sequence-relative marker
-positions to the YAML stats. It shares the default output's collection budget
+positions to the YAML stats. It selects full stats when `--stats` is omitted.
+It shares the default output's collection budget
 when uncertainty is emitted. With `--no-emit-uncertain`, it retains the original
 diagnostic limits and format. See
 [bounded withheld-path diagnostics](dev_docs/WITHHELD_PATH_DIAGNOSTICS.md).
@@ -213,6 +260,13 @@ diagnostic DOT files are outside this transaction and its completion or cleanup
 guarantees. Argument-validation failures leave previous results untouched.
 
 Reads downloaded via `--ena` are cached (SHA-256 verified) under a shared cache directory so repeated runs on the same accession do not re-download. Use `--cache-dir` to override the location, `--no-cache` to stream directly without touching the cache, or `--clear-cache` to remove verified cached reads.
+
+Sharkmer uses HTTPS for scheme-less ENA file URLs. It retries transient
+download failures up to three times per file and resumes an interrupted
+stream when the server confirms the file's strong ETag, byte length, and
+requested range. `ena_download` in `stats.yaml` reports the protocol, retry
+count, and compressed file bytes passed to the FASTQ decoder. The summary
+is present when the run downloaded reads.
 
 Cooperating processes sharing a cache are serialized for the lifetime of a run,
 including read-threading replay.
@@ -306,6 +360,14 @@ sharkmer --node-budget-global 750000 ...
 # Lower it for a quick scan with specific primers on a small genome
 sharkmer --node-budget-global 50000 ...
 ```
+
+Sharkmer sets aside a shared graph allowance within `--memory-budget`. Each
+target normally gets up to one quarter of that allowance. Sharkmer reduces the node
+budget when its graph estimate exceeds the per-target allowance and records
+both values in `assembly_node_budget` in `stats.yaml`. If a target still runs
+out of graph memory, that target reports a failure while the other targets
+continue. Thresholds that hit the node budget report how many nodes each
+primer's expansion discovered.
 
 If you find that runs are slow but not producing products, lowering the budget will make them fail faster. If runs succeed for some genes but miss others that you expect to be present, raising the budget (and possibly increasing `--max-reads`) is worth trying.
 

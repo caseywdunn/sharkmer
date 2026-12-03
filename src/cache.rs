@@ -131,12 +131,14 @@ impl CacheConfig {
     /// reads (0 = unlimited). The remote gzipped FASTQ is decompressed on the
     /// fly, and only the retained reads are re-compressed into the cache file.
     /// Returns the path to the cached file.
+    #[cfg(test)]
     pub(crate) fn download_to_cache(&self, url: &str, max_reads: u64) -> Result<PathBuf> {
-        self.download(url, max_reads, None)
+        self.download_ena(url, None, max_reads, None, &mut Default::default())
     }
 
     /// Bound remote cache-miss records under the exact counter's shared input
     /// allowance before allocating a line or replacing a verified cache entry.
+    #[cfg(test)]
     pub(crate) fn download_to_cache_bounded(
         &self,
         url: &str,
@@ -144,14 +146,22 @@ impl CacheConfig {
         record_bytes: usize,
         budget: &Arc<ResourceBudget>,
     ) -> Result<PathBuf> {
-        self.download(url, max_reads, Some((record_bytes, budget)))
+        self.download_ena(
+            url,
+            None,
+            max_reads,
+            Some((record_bytes, budget)),
+            &mut Default::default(),
+        )
     }
 
-    fn download(
+    pub(crate) fn download_ena(
         &self,
         url: &str,
+        expected_bytes: Option<u64>,
         max_reads: u64,
         resources: Option<(usize, &Arc<ResourceBudget>)>,
+        stats: &mut crate::http::EnaDownloadStats,
     ) -> Result<PathBuf> {
         let key = cache_key(url);
         let data_path = self.data_path(&key);
@@ -171,8 +181,8 @@ impl CacheConfig {
         );
 
         // Input pipeline: HTTP → MultiGzDecoder → BufReader
-        let response =
-            crate::http::get(url).with_context(|| format!("Failed to download {}", url))?;
+        let response = crate::http::EnaDownload::open(url, expected_bytes, stats)
+            .with_context(|| format!("Failed to download {}", url))?;
         let transaction = transaction::Transaction::begin(&self.cache_dir, &key, previous, budget)?;
         let mut temporary = CacheTemporary::create(transaction.directory(), ".new-data-", budget)?;
         let buf_reader = crate::codec::Decoder::new(response, budget)?;
@@ -273,24 +283,25 @@ fn write_cache_records<R: BufRead, W: Write>(
         };
         return Ok((n_reads, complete));
     }
-    let mut lines = reader.lines();
+    let mut reader = reader;
+    let mut header = Vec::new();
     let mut n_reads: u64 = 0;
     let mut complete = false;
 
     loop {
         // Read header line (first line of a FASTQ record)
-        let header = match lines.next() {
-            Some(Ok(line)) => line,
-            Some(Err(e)) => {
-                return Err(e).with_context(|| format!("Failed reading FASTQ from {}", url));
-            }
-            None => {
-                complete = true;
-                break;
-            }
-        };
+        header.clear();
+        if reader
+            .read_until(b'\n', &mut header)
+            .with_context(|| format!("Failed reading FASTQ from {}", url))?
+            == 0
+        {
+            complete = true;
+            break;
+        }
 
         // Read remaining 3 lines of the FASTQ record
+        let mut lines = (&mut reader).lines();
         let sequence = lines
             .next()
             .ok_or_else(|| anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_reads + 1, url))?
@@ -305,7 +316,8 @@ fn write_cache_records<R: BufRead, W: Write>(
             .with_context(|| format!("Failed reading FASTQ from {}", url))?;
 
         // Write the 4 lines to the cache file
-        writeln!(output, "{}", header)?;
+        output.write_all(crate::fastq::strip_line_ending(&header))?;
+        output.write_all(b"\n")?;
         writeln!(output, "{}", sequence)?;
         writeln!(output, "{}", separator)?;
         writeln!(output, "{}", quality)?;
@@ -617,6 +629,50 @@ mod tests {
             );
             assert_eq!(budget.snapshot().reserved_memory_bytes, 0);
         }
+    }
+
+    #[test]
+    fn exhausted_ena_retries_preserve_the_previous_verified_cache_entry() {
+        use crate::http::MAX_RETRIES;
+        use crate::http::tests::{TestResponse, serve_test_responses};
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = CacheConfig::new(Some(directory.path())).unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(b"@read\nACGT\n+\nIIII\n").unwrap();
+        let bytes = gzip.finish().unwrap();
+        let offset = bytes.len() / 2;
+        let mut responses = vec![
+            TestResponse::ena_file(&bytes, bytes.len()),
+            TestResponse::ena_file(&bytes, offset),
+        ];
+        for _ in 0..MAX_RETRIES {
+            let error_body = b"@unavailable\nTTTT\n+\nIIII\n".to_vec();
+            responses.push(TestResponse {
+                status: 503,
+                headers: String::new(),
+                declared_length: error_body.len(),
+                body: error_body,
+                expected_resume: Some(offset),
+            });
+        }
+        let (url, server) = serve_test_responses(responses);
+        let path = cache.download_to_cache(&url, 0).unwrap();
+        let accepted_bytes = fs::read(&path).unwrap();
+        let meta_path = cache.meta_path(&cache_key(&url));
+        let accepted_meta = fs::read(&meta_path).unwrap();
+        let mut stats = crate::http::EnaDownloadStats::default();
+        let error = cache
+            .download_ena(&url, None, 0, None, &mut stats)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("Failed to resume ENA file"));
+        let stats = serde_yaml_ng::to_value(&stats).unwrap();
+        assert_eq!(stats["retries"].as_u64(), Some(u64::from(MAX_RETRIES)));
+        assert_eq!(stats["compressed_bytes_read"].as_u64(), Some(offset as u64));
+        server.join().unwrap();
+        assert_eq!(cache.lookup(&url, 0).unwrap().as_ref(), Some(&path));
+        assert_eq!(fs::read(&path).unwrap(), accepted_bytes);
+        assert_eq!(fs::read(&meta_path).unwrap(), accepted_meta);
     }
 
     #[test]

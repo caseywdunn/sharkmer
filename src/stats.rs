@@ -1,18 +1,72 @@
 use crate::format::{format_bytes, format_count, format_duration};
 use crate::io::write_fasta_fields;
 use crate::kmer::FilteredKmerCounts;
-use crate::kmer::budget::MemoryClass;
 use crate::kmer::budget::collections::BudgetVec;
 use crate::kmer::budget::text::BudgetString;
+use crate::kmer::budget::{MemoryClass, ResourceExhausted, ResourceKind};
 use crate::output::OutputTransaction;
 use crate::pcr;
 use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use log::{info, warn};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 pub(crate) mod yaml;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StatsMode {
+    Compact,
+    Full,
+}
+
+struct ThresholdStats {
+    entries: BudgetVec<pcr::PcrThresholdDiagnostic>,
+    mode: StatsMode,
+}
+
+impl ThresholdStats {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Serialize for ThresholdStats {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.mode {
+            StatsMode::Full => self.entries.serialize(serializer),
+            StatsMode::Compact => serializer.collect_seq(
+                self.entries
+                    .iter()
+                    .map(pcr::PcrThresholdDiagnostic::compact_summary),
+            ),
+        }
+    }
+}
+
+/// Requested and effective per-target node limits for this run.
+#[derive(Serialize)]
+pub(crate) struct AssemblyNodeBudget {
+    requested: usize,
+    pub(crate) effective: usize,
+}
+
+impl AssemblyNodeBudget {
+    /// Report any reduction required by the per-target graph allowance.
+    pub(crate) fn fit(requested: usize, ceiling: Option<usize>) -> Self {
+        let effective = ceiling.map_or(requested, |limit| requested.min(limit));
+        if effective < requested {
+            warn!(
+                "Per-target node budget reduced from {requested} to {effective} for the graph allowance. Raise --memory-budget if more memory is available."
+            );
+        }
+        Self {
+            requested,
+            effective,
+        }
+    }
+}
 
 /// Provenance for the uncertain subset of a target's combined FASTA.
 #[derive(Serialize)]
@@ -43,10 +97,24 @@ pub(crate) struct PcrGeneResult {
     pub(crate) output_file: Option<BudgetString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) failure_reason: Option<BudgetString>,
-    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
-    pub(crate) threshold_diagnostics: BudgetVec<pcr::PcrThresholdDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) primer_kmer_evidence: Option<pcr::PrimerEvidence>,
+    #[serde(skip_serializing_if = "ThresholdStats::is_empty")]
+    threshold_diagnostics: ThresholdStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uncertain_products: Option<UncertainProductOutput>,
+}
+
+impl PcrGeneResult {
+    pub(crate) fn compact_stats(&mut self) {
+        self.threshold_diagnostics.mode = StatsMode::Compact;
+        for threshold in self.threshold_diagnostics.entries.iter_mut() {
+            threshold.withheld_path_diagnostics = None;
+        }
+        if let Some(uncertain) = &mut self.uncertain_products {
+            uncertain.assessment.compact_stats();
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -133,14 +201,17 @@ pub(crate) struct CountFingerprint {
 
 /// Structured run statistics, serialized as YAML.
 #[derive(Serialize)]
-pub(crate) struct RunStats {
+pub(crate) struct RunStats<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) process_address_space: Option<crate::process_memory::ProcessAddressSpace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) assembly_graph_buffers: Option<pcr::memory::admission::GraphBufferSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) assembly_node_budget: Option<AssemblyNodeBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_replay: Option<crate::replay::ReplaySummary>,
     pub(crate) sharkmer_version: &'static str,
+    pub(crate) stats_mode: StatsMode,
     pub(crate) command: BudgetString,
     pub(crate) sample: BudgetString,
     pub(crate) run_id: BudgetString,
@@ -149,6 +220,9 @@ pub(crate) struct RunStats {
     pub(crate) product_output_schema_version: u32,
     pub(crate) product_output_layout: &'static str,
     pub(crate) input_source: InputSourceStats,
+    pub(crate) read_provenance: crate::io::ReadProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ena_download: Option<crate::http::EnaDownloadStats>,
     pub(crate) kmer_length: usize,
     pub(crate) chunks: usize,
     pub(crate) n_reads_read: u64,
@@ -167,6 +241,7 @@ pub(crate) struct RunStats {
     pub(crate) count_fingerprint: Option<CountFingerprint>,
     pub(crate) peak_memory_bytes: u64,
     pub(crate) stage_timings: StageTimings,
+    pub(crate) pcr_panels: &'a [pcr::preconfigured::bounded::PanelIdentity],
     #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) pcr_results: BudgetVec<PcrGeneResult>,
 }
@@ -185,6 +260,7 @@ pub(crate) fn run_pcr(
     max_nodes: usize,
     output_transaction: &mut OutputTransaction,
     graph_buffers: Option<&pcr::memory::admission::GraphBufferPool>,
+    target_local_graph_exhaustion: bool,
 ) -> Result<BudgetVec<PcrGeneResult>> {
     let result_budget = graph_buffers.map(pcr::memory::admission::GraphBufferPool::result_budget);
     let mut pcr_results = BudgetVec::in_class(result_budget, MemoryClass::RetainedResults);
@@ -250,6 +326,28 @@ pub(crate) fn run_pcr(
                         let summary = lease
                             .as_ref()
                             .map(pcr::memory::admission::TargetGraphLease::summary);
+                        let result = match result {
+                            Err(error)
+                                if target_local_graph_exhaustion
+                                    && lease.is_some()
+                                    && error.downcast_ref::<ResourceExhausted>().is_some_and(
+                                        |limit| {
+                                            limit.resource
+                                                == ResourceKind::StageMemory(
+                                                    MemoryClass::TargetGraphs,
+                                                )
+                                        },
+                                    ) =>
+                            {
+                                pcr::PcrOutcome::failed(
+                                    format_args!("target graph memory budget exceeded"),
+                                    pcr_params.emit_uncertain,
+                                    diagnostic_limits,
+                                    result_budget,
+                                )
+                            }
+                            other => other,
+                        };
                         result.map(|outcome| (outcome, summary))
                     });
                 (pcr_params, fasta)
@@ -266,6 +364,7 @@ pub(crate) fn run_pcr(
             records,
             mut sequence_annotations,
             failure_reason,
+            primer_kmer_evidence,
             threshold_diagnostics,
             uncertain_products,
         } = outcome;
@@ -388,7 +487,11 @@ pub(crate) fn run_pcr(
             sequence_annotations,
             output_file,
             failure_reason,
-            threshold_diagnostics,
+            primer_kmer_evidence,
+            threshold_diagnostics: ThresholdStats {
+                entries: threshold_diagnostics,
+                mode: StatsMode::Full,
+            },
             uncertain_products,
         })?;
     }
@@ -471,7 +574,7 @@ pub(crate) fn run_pcr(
 
 /// Write run statistics as a YAML file.
 pub(crate) fn write_stats(
-    run_stats: &RunStats,
+    run_stats: &RunStats<'_>,
     output_transaction: &mut OutputTransaction,
 ) -> Result<()> {
     info!("Writing stats to file...");
@@ -487,7 +590,7 @@ pub(crate) fn write_stats(
 }
 
 /// Print the final summary line to stderr.
-pub(crate) fn print_summary(run_stats: &RunStats, elapsed: std::time::Duration) {
+pub(crate) fn print_summary(run_stats: &RunStats<'_>, elapsed: std::time::Duration) {
     let elapsed_str = format_duration(elapsed);
     let reads_str = format_count(run_stats.n_reads_read);
 
@@ -636,6 +739,7 @@ mod tests {
                     100_000,
                     &mut transaction,
                     Some(&pool),
+                    false,
                 )
             })
             .unwrap();
@@ -677,6 +781,10 @@ mod tests {
         let value: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&writer.data).unwrap();
         assert_eq!(value[0]["gene_name"].as_str(), Some("repeat"));
         assert_eq!(value[1]["product_lengths"][0].as_u64(), Some(160));
+        assert_eq!(
+            value[1]["primer_kmer_evidence"]["forward"]["kmers_at_or_above_min_count"].as_u64(),
+            Some(1)
+        );
         assert_eq!(
             value[2]["failure_reason"].as_str(),
             Some("forward and reverse primers not found")
@@ -724,6 +832,7 @@ mod tests {
                     100_000,
                     &mut transaction,
                     Some(&pool),
+                    false,
                 )
             }) {
                 Ok(results) => {

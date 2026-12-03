@@ -91,7 +91,7 @@ impl ReplayRecord<'_> {
             self.fields[1].len() == self.fields[3].len(),
             "Replay sequence/quality length mismatch"
         );
-        for field in self.fields {
+        for field in &self.fields[1..] {
             std::str::from_utf8(field).context("Invalid UTF-8 in replay FASTQ")?;
         }
         Ok(())
@@ -174,7 +174,7 @@ impl ReplayWriter {
         header[..8].copy_from_slice(MAGIC);
         header[8..12].copy_from_slice(&1u32.to_le_bytes());
         header[12] = u8::from(paired);
-        header[13] = 1; // original UTF-8 FASTQ fields, quality encoding unchanged
+        header[13] = 1; // original FASTQ fields, quality encoding unchanged
         header[16..24].copy_from_slice(&u64::try_from(max_frame_bytes)?.to_le_bytes());
         header[24..32].copy_from_slice(&max_reads.to_le_bytes());
         rand::rngs::OsRng

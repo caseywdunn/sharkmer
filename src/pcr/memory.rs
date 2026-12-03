@@ -20,6 +20,21 @@ pub(crate) mod lookup;
 
 type Graph = StableDiGraph<DBNode, DBEdge>;
 
+/// Fit a node limit to the target's graph backing arrays before reading FASTQ.
+pub(crate) fn estimated_node_limit(target_bytes: u64) -> Result<usize> {
+    // A DNA node has up to four outgoing edges. Allow twice the live size
+    // for geometrically grown arrays. Actual reservations also account for
+    // transient buffers and traversal, which depend on the observed graph.
+    let bytes_per_node = AssemblyGraph::bytes(2, 8)?;
+    let nodes = usize::try_from(target_bytes / bytes_per_node)
+        .context("Graph node estimate exceeds the supported range")?;
+    ensure!(
+        nodes > 0,
+        "Memory budget is too small for a target graph; raise --memory-budget"
+    );
+    Ok(nodes)
+}
+
 /// A stable graph whose backing-buffer reservation outlives its allocation.
 /// Read access is borrowed; growing mutable graph access never escapes.
 pub(super) struct AssemblyGraph {

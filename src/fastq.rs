@@ -6,6 +6,12 @@ use std::io::BufRead;
 use std::ops::Range;
 use std::sync::Arc;
 
+/// Remove LF or CRLF framing while preserving the bytes of an unterminated line.
+pub(crate) fn strip_line_ending(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\n")
+        .map_or(line, |line| line.strip_suffix(b"\r").unwrap_or(line))
+}
+
 /// One reader owns one arena; returned fields borrow it until the next record.
 pub(crate) struct FastqReader<R> {
     reader: R,
@@ -119,14 +125,16 @@ impl<R: BufRead> FastqReader<R> {
                     end -= 1;
                 }
             }
-            // Preserve the released UTF-8 rejection policy even when periodic
-            // structural validation is disabled.
-            std::str::from_utf8(&self.bytes[start..end]).with_context(|| {
-                format!(
-                    "Invalid UTF-8 in FASTQ {role} line of record {} in {source}",
-                    index + 1
-                )
-            })?;
+            // Read names are opaque bytes. The remaining fields retain their
+            // UTF-8 checks even when periodic structural validation is disabled.
+            if field != 0 {
+                std::str::from_utf8(&self.bytes[start..end]).with_context(|| {
+                    format!(
+                        "Invalid UTF-8 in FASTQ {role} line of record {} in {source}",
+                        index + 1
+                    )
+                })?;
+            }
             self.fields[field] = start..end;
         }
         Ok(true)
@@ -253,10 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn utf8_errors_keep_each_original_field_role() {
+    fn utf8_errors_keep_each_non_header_field_role() {
         for (field, role) in ["header", "sequence", "separator", "quality"]
             .iter()
             .enumerate()
+            .skip(1)
         {
             let mut fields = [
                 b"@id".to_vec(),

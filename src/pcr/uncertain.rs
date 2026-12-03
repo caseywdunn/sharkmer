@@ -18,6 +18,8 @@ use super::{
     WithheldPathRecord,
 };
 
+const MAX_WARNINGS_PER_TARGET: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MarkerDetail {
@@ -45,10 +47,13 @@ pub(crate) struct UncertainProduct {
     pub(crate) id: BudgetString,
     pub(crate) description: BudgetString,
     pub(crate) assembly_status_causes: BudgetVec<&'static str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub(crate) oriented_sequence: BudgetString,
     pub(crate) sequence_sha256: BudgetString,
     /// Length of the emitted hypothesis, not an established biological length.
     pub(crate) sequence_length: usize,
+    pub(crate) best_min_kmer_count: u64,
+    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) sources: BudgetVec<UncertainProductSource>,
 }
 
@@ -126,10 +131,16 @@ pub(crate) struct UncertainProducts {
     pub(crate) search_limits_reached: bool,
     pub(crate) retention_truncated: bool,
     pub(crate) marker_detail_truncated: bool,
+    #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) thresholds: BudgetVec<UncertainThresholdSummary>,
     pub(crate) retained_path_records: usize,
     pub(crate) excluded_standard_equivalent_path_records: usize,
     pub(crate) exact_duplicate_path_records: usize,
+    pub(crate) output_limit: usize,
+    #[serde(skip_serializing_if = "super::is_zero_usize")]
+    pub(crate) output_limit_withheld_products: usize,
+    #[serde(skip_serializing_if = "super::is_zero_usize")]
+    pub(crate) output_limit_withheld_source_paths: usize,
     /// Counts oriented sequence hypotheses, not loci, haplotypes, or molecules.
     pub(crate) unique_products: usize,
     pub(crate) products: BudgetVec<UncertainProduct>,
@@ -204,6 +215,7 @@ impl TryClone for UncertainProduct {
             oriented_sequence: TryClone::try_clone(&self.oriented_sequence)?,
             sequence_sha256: TryClone::try_clone(&self.sequence_sha256)?,
             sequence_length: TryClone::try_clone(&self.sequence_length)?,
+            best_min_kmer_count: self.best_min_kmer_count,
             sources: TryClone::try_clone(&self.sources)?,
         })
     }
@@ -231,12 +243,23 @@ impl TryClone for UncertainProducts {
                 &self.excluded_standard_equivalent_path_records,
             )?,
             exact_duplicate_path_records: TryClone::try_clone(&self.exact_duplicate_path_records)?,
+            output_limit: self.output_limit,
+            output_limit_withheld_products: self.output_limit_withheld_products,
+            output_limit_withheld_source_paths: self.output_limit_withheld_source_paths,
             unique_products: TryClone::try_clone(&self.unique_products)?,
             products: TryClone::try_clone(&self.products)?,
         })
     }
 }
 impl UncertainProducts {
+    pub(crate) fn compact_stats(&mut self) {
+        self.thresholds = BudgetVec::in_class(None, MemoryClass::RetainedResults);
+        for product in self.products.iter_mut() {
+            product.oriented_sequence = BudgetString::new(None, MemoryClass::RetainedResults);
+            product.sources = BudgetVec::in_class(None, MemoryClass::RetainedResults);
+        }
+    }
+
     pub(super) fn empty(
         limits: WithheldDiagnosticLimits,
         budget: Option<&Arc<ResourceBudget>>,
@@ -260,6 +283,9 @@ impl UncertainProducts {
             retained_path_records: 0,
             excluded_standard_equivalent_path_records: 0,
             exact_duplicate_path_records: 0,
+            output_limit: MAX_WARNINGS_PER_TARGET,
+            output_limit_withheld_products: 0,
+            output_limit_withheld_source_paths: 0,
             unique_products: 0,
             products: BudgetVec::in_class(budget, MemoryClass::RetainedResults),
         }
@@ -358,11 +384,14 @@ pub(super) fn collect(
                 }
                 if let Some(product) = products.get_mut(path.oriented_sequence.as_str()) {
                     output.exact_duplicate_path_records += 1;
+                    product.best_min_kmer_count =
+                        product.best_min_kmer_count.max(path.min_kmer_count);
                     let (_, _, source) = source(diagnostic.threshold, path);
                     product.sources.push(source)?;
                 } else {
                     let key = path.oriented_sequence.try_clone()?;
                     let length = path.sequence_length;
+                    let best_min_kmer_count = path.min_kmer_count;
                     let (sequence, sha, source) = source(diagnostic.threshold, path);
                     let product = UncertainProduct {
                         id: BudgetString::new(budget, MemoryClass::RetainedResults),
@@ -374,6 +403,7 @@ pub(super) fn collect(
                         oriented_sequence: sequence,
                         sequence_sha256: sha,
                         sequence_length: length,
+                        best_min_kmer_count,
                         sources: BudgetVec::collect_in_class(
                             [source],
                             budget,
@@ -388,6 +418,21 @@ pub(super) fn collect(
     // Full oriented sequence keys retain the old BTreeMap's lexical numbering;
     // the hash table is only a lookup structure, never sequence identity proof.
     let mut ordered = BudgetVec::collect_in_class(products, budget, MemoryClass::RetainedResults)?;
+    if ordered.len() > output.output_limit {
+        ordered.sort_unstable_by(|a, b| {
+            b.1.best_min_kmer_count
+                .cmp(&a.1.best_min_kmer_count)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let withheld = &ordered[output.output_limit..];
+        output.output_limit_withheld_products = withheld.len();
+        output.output_limit_withheld_source_paths = withheld
+            .iter()
+            .map(|(_, product)| product.sources.len())
+            .sum();
+        output.retention_truncated = true;
+        ordered.truncate(output.output_limit);
+    }
     ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     for (index, (_, mut product)) in ordered.into_iter().enumerate() {
         product.id = BudgetString::format(
@@ -444,6 +489,7 @@ pub(super) fn collect(
         output.retained_path_records,
         output.excluded_standard_equivalent_path_records
             + output.exact_duplicate_path_records
+            + output.output_limit_withheld_products
             + output.unique_products
     );
     debug_assert_eq!(
@@ -452,7 +498,9 @@ pub(super) fn collect(
             .iter()
             .map(|p| p.sources.len())
             .sum::<usize>(),
-        output.retained_path_records - output.excluded_standard_equivalent_path_records
+        output.retained_path_records
+            - output.excluded_standard_equivalent_path_records
+            - output.output_limit_withheld_source_paths
     );
     Ok(output)
 }
@@ -469,6 +517,7 @@ mod tests {
             oriented_sequence: (sequence.to_string()).into(),
             sequence_sha256: (format!("{:x}", Sha256::digest(sequence.as_bytes()))).into(),
             sequence_length: sequence.len(),
+            min_kmer_count: 10,
             node_visit_limit: 2,
             max_observed_node_visits: 1,
             omitted_self_loop_marker_occurrences: 0,
@@ -546,6 +595,37 @@ mod tests {
                 .iter()
                 .all(|diagnostic| diagnostic.withheld_path_diagnostics.is_none())
         );
+    }
+
+    #[test]
+    fn warning_limit_keeps_stronger_paths_and_accounts_for_all_omitted_sources() {
+        let limit = MAX_WARNINGS_PER_TARGET;
+        let sequence = |index| crate::kmer::kmer_to_seq(&(index as u64), &4);
+        let mut candidates = (0..=limit)
+            .map(|index| path(&sequence(index)))
+            .collect::<Vec<_>>();
+        let omitted = path(&sequence(limit - 1));
+        let mut supported = path(&sequence(limit));
+        supported.min_kmer_count = 23;
+        candidates.extend([omitted, supported]);
+        candidates.reverse();
+
+        let output = collect_test(&mut [threshold(4, candidates)], &[], false);
+
+        assert_eq!(output.unique_products, limit);
+        assert_eq!(output.output_limit_withheld_products, 1);
+        assert_eq!(output.output_limit_withheld_source_paths, 2);
+        assert!(output.retention_truncated);
+        assert!(
+            output
+                .products
+                .iter()
+                .all(|record| record.oriented_sequence.as_str() != sequence(limit - 1))
+        );
+        let highest = output.products.last().unwrap();
+        assert_eq!(highest.oriented_sequence.as_str(), sequence(limit));
+        assert_eq!(highest.best_min_kmer_count, 23);
+        assert_eq!(highest.sources.len(), 2);
     }
 
     #[test]

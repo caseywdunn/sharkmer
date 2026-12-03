@@ -456,7 +456,7 @@ pub fn load_panel_source(source: &str) -> Result<Vec<PCRParams>> {
 }
 
 /// Returns (name, raw_yaml) pairs for all built-in panels.
-fn get_builtin_panel_sources() -> [(&'static str, &'static str); 9] {
+fn get_builtin_panel_sources() -> [(&'static str, &'static str); 10] {
     [
         (
             "angiospermae",
@@ -465,6 +465,7 @@ fn get_builtin_panel_sources() -> [(&'static str, &'static str); 9] {
         ("bacteria", include_str!("../../panels/bacteria.yaml")),
         ("c_elegans", include_str!("../../panels/c_elegans.yaml")),
         ("cnidaria", include_str!("../../panels/cnidaria.yaml")),
+        ("eukaryota", include_str!("../../panels/eukaryota.yaml")),
         ("human", include_str!("../../panels/human.yaml")),
         ("hydrozoa", include_str!("../../panels/hydrozoa.yaml")),
         ("insecta", include_str!("../../panels/insecta.yaml")),

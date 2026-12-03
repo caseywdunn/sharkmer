@@ -17,14 +17,18 @@ fn budget(memory: u64) -> Arc<ResourceBudget> {
 
 fn values(result: &EnaResult) -> (Vec<String>, Option<String>) {
     (
-        result.urls.iter().map(|s| s.as_str().to_owned()).collect(),
+        result
+            .files
+            .iter()
+            .map(|file| file.url.as_str().to_owned())
+            .collect(),
         result.scientific_name.as_deref().map(str::to_owned),
     )
 }
 
-// Frozen v3/v4-pre-migration selection: whole-response lines/column vectors,
-// first data row only, first duplicate header, existing URL prefix semantics.
-fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
+// Reference selection with whole-response vectors, first data row and first
+// duplicate header. Scheme-less file URLs use HTTPS.
+fn reference(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
     let body = String::from_utf8_lossy(body);
     let lines: Vec<_> = body.lines().collect();
     ensure!(lines.len() >= 2, "no results");
@@ -42,7 +46,7 @@ fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
             if u.starts_with("ftp://") || u.starts_with("http") {
                 u.to_owned()
             } else {
-                format!("http://{u}")
+                format!("https://{u}")
             }
         })
         .collect();
@@ -55,11 +59,11 @@ fn historical(body: &[u8]) -> Result<(Vec<String>, Option<String>)> {
 }
 
 #[test]
-fn iterator_selection_matches_historical_rows_columns_url_order_and_lossy_text() {
+fn iterator_selection_matches_rows_columns_url_order_and_lossy_text() {
     let cases: &[&[u8]] = &[
         b"", b"fastq_ftp\n", b"unrecognized\nsource\n", b"fastq_ftp\tname\n\tvalue\n",
         b"run_accession\tfastq_ftp\tscientific_name\nSRR1\tftp.sra/a_1.gz;ftp.sra/a_2.gz\tHomo sapiens\nSRR2\tignored.gz\tDifferent species\n",
-        b"scientific_name\tfastq_ftp\r\n  Species name  \tftp://host/a;https://host/b;httpx://odd;;host/c\r\n",
+        b"scientific_name\tfastq_ftp\r\n  Species name  \tftp://host/a;https://host/b;http://host/d;httpx://odd;;host/c\r\n",
         b"fastq_ftp\tfastq_ftp\tscientific_name\tscientific_name\nhost/first\thost/ignored\tfirst\tignored\n",
         b"fastq_ftp\tscientific_name\nhost/a;\t \n", b"fastq_ftp\n;;;\n",
         b"fastq_ftp\tscientific_name\nhost/\xff\tSpecies\xf0\x9f\x92\nignored\xff\n",
@@ -69,7 +73,7 @@ fn iterator_selection_matches_historical_rows_columns_url_order_and_lossy_text()
     for bytes in cases {
         let ledger = budget(2 << 20);
         let actual = read_response(Cursor::new(bytes), "SRR1", Some(&ledger));
-        let expected = historical(bytes);
+        let expected = reference(bytes);
         assert_eq!(actual.is_ok(), expected.is_ok(), "body={bytes:?}");
         if let Ok(result) = &actual {
             assert_eq!(values(result), expected.unwrap());
@@ -77,6 +81,34 @@ fn iterator_selection_matches_historical_rows_columns_url_order_and_lossy_text()
         drop(actual);
         assert_eq!(ledger.snapshot().reserved_memory_bytes, 0);
         assert!(ledger.snapshot().valid);
+    }
+}
+
+#[test]
+fn ena_metadata_pairs_compressed_sizes_with_urls_only_when_lists_align() {
+    let body = "fastq_bytes\tfastq_ftp\n100;10843272489\thost/r1.gz;host/r2.gz\n";
+    let result = parse(body, "fixture", None).unwrap();
+    assert_eq!(result.files[0].url.as_str(), "https://host/r1.gz");
+    assert_eq!(result.files[0].expected_bytes, Some(100));
+    assert_eq!(result.files[1].url.as_str(), "https://host/r2.gz");
+    assert_eq!(result.files[1].expected_bytes, Some(10_843_272_489));
+
+    for (sizes, expected) in [
+        ("", [None, None]),
+        ("100", [None, None]),
+        ("100;200;300", [None, None]),
+        (";200", [None, Some(200)]),
+        ("invalid;200", [None, Some(200)]),
+    ] {
+        let body = format!("fastq_bytes\tfastq_ftp\n{sizes}\thost/r1.gz;host/r2.gz\n");
+        let result = parse(&body, "fixture", None).unwrap();
+        assert_eq!(
+            [
+                result.files[0].expected_bytes,
+                result.files[1].expected_bytes
+            ],
+            expected
+        );
     }
 }
 
@@ -124,17 +156,21 @@ fn quota_refusal_releases_partial_models_and_transferred_urls_keep_their_owners(
                 refused += 1;
             }
             Ok(result) => {
-                let expected = (result.urls.capacity() * size_of::<BudgetString>()
-                    + result.urls.iter().map(|s| s.len()).sum::<usize>()
+                let expected = (result.files.capacity() * size_of::<EnaFile>()
+                    + result
+                        .files
+                        .iter()
+                        .map(|file| file.url.len())
+                        .sum::<usize>()
                     + result.scientific_name.as_ref().map_or(0, |s| s.len()))
                     as u64;
                 assert_eq!(ledger.snapshot().reserved_memory_bytes, expected);
                 let EnaResult {
-                    urls,
+                    files,
                     scientific_name,
                 } = result;
                 drop(scientific_name);
-                let plan = ReadSourcePlan::UncachedRemote(urls);
+                let plan = ReadSourcePlan::UncachedRemote(files);
                 assert!(ledger.snapshot().reserved_memory_bytes > 0);
                 drop(plan);
                 succeeded += 1;
@@ -153,7 +189,7 @@ fn whole_body_limit_and_tail_io_errors_are_enforced_before_first_row_success() {
     bytes.resize(BODY_LIMIT, b'\n');
     let ledger = budget(64 << 20);
     let result = read_response(Cursor::new(&bytes), "SRR1", Some(&ledger)).unwrap();
-    assert_eq!(result.urls[0].as_str(), "http://host/a");
+    assert_eq!(result.files[0].url.as_str(), "https://host/a");
     drop(result);
     bytes.push(b'x');
     let error = read_response(Cursor::new(&bytes), "SRR1", Some(&ledger))
@@ -281,7 +317,7 @@ fn real_http_response_uses_owned_body_and_preserves_first_row_and_lossy_decoding
         .into_string()
         .unwrap();
     historical_server.join().unwrap();
-    let expected = historical(historical_text.as_bytes()).unwrap();
+    let expected = reference(historical_text.as_bytes()).unwrap();
     let (url, server) = serve_once(body);
     let ledger = budget(2 << 20);
     let result = fetch(&url, "SRR1", Some(&ledger)).unwrap();

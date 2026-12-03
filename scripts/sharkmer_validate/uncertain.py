@@ -120,7 +120,15 @@ def assembly_status(header, schema_version=2):
     return status
 
 
-def validate_combined_metadata(entry, sample_prefix, schema_version=2):
+def stats_mode(stats):
+    mode = stats.get("stats_mode", "full")
+    _require(mode in ("compact", "full"), "invalid stats mode")
+    _require(mode == "full" or stats.get("product_output_schema_version") == 4,
+             "compact stats require schema 4")
+    return mode
+
+
+def validate_combined_metadata(entry, sample_prefix, schema_version=2, mode="full"):
     """Validate inclusive counts and the shared output for the declared schema."""
     _require(schema_version in OUTPUT_LAYOUTS, "unsupported product output schema")
     for key in ("n_products", "n_standard_products", "n_uncertain_products"):
@@ -142,7 +150,7 @@ def validate_combined_metadata(entry, sample_prefix, schema_version=2):
     filename = f"{sample_prefix}_{gene}.fasta" if total else None
     _require(entry.get("output_file") == filename, "combined output path does not match sample/gene/count")
     uncertain_file = validate_metadata(
-        entry, sample_prefix, combined=True, schema_version=schema_version
+        entry, sample_prefix, combined=True, schema_version=schema_version, mode=mode
     )
     value = entry.get("uncertain_products")
     _require(count == (value["n_products"] if value is not None else 0),
@@ -192,7 +200,32 @@ def _validate_sequence_annotations(entry: dict, sample_prefix: str) -> None:
             )
 
 
-def validate_metadata(entry, sample_prefix, combined=False, schema_version=None):
+def _description_fields(product):
+    description = product.get("description")
+    _require(isinstance(description, str), "missing header description")
+    fields = {}
+    for token in description.split():
+        _require("=" in token, "malformed header field")
+        key, field_value = token.split("=", 1)
+        _require(key and key not in fields, "duplicate header field")
+        fields[key] = field_value
+    return fields
+
+
+def _warning_description(sample_prefix, gene, index, length, causes, version):
+    expected = {
+        "sample": sample_prefix, "gene": gene, "product": str(index),
+        "length": str(length), "assembly_status": "warning",
+        "assembly_status_causes": ",".join(causes),
+    }
+    if version == 4:
+        expected["target"] = expected.pop("gene")
+        expected["sequence_index"] = expected.pop("product")
+        expected["sequence_length"] = expected.pop("length")
+    return expected
+
+
+def validate_metadata(entry, sample_prefix, combined=False, schema_version=None, mode="full"):
     """Return the declared uncertain filename, or None for absent/empty output."""
     if "uncertain_products" not in entry:
         return None
@@ -234,8 +267,18 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
     count = value["n_products"]
     _require(count == value["unique_products"] == len(products) == len(lengths), "count mismatch")
     _require(all(_count(length) and length > 0 for length in lengths), "invalid lengths")
+    limit = value.get("output_limit")
+    withheld = value.get("output_limit_withheld_products", 0)
+    withheld_sources = value.get("output_limit_withheld_source_paths", 0)
+    if "output_limit" in value:
+        _require(_count(limit) and limit >= count and limit > 0, "invalid warning product limit")
+    _require(_count(withheld) and _count(withheld_sources)
+             and withheld_sources >= withheld and bool(withheld) == bool(withheld_sources),
+             "invalid warning output limit accounting")
+    if withheld:
+        _require(count == limit and value["retention_truncated"], "missing warning output limit status")
     _require(value["retained_path_records"] == count + value["exact_duplicate_path_records"]
-             + value["excluded_standard_equivalent_path_records"], "retention accounting mismatch")
+             + value["excluded_standard_equivalent_path_records"] + withheld, "retention accounting mismatch")
     gene = entry.get("gene_name")
     _require(isinstance(gene, str) and gene, "missing gene")
     filename = value.get("output_file")
@@ -253,13 +296,31 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
         _require(identifier == expected_id and identifier not in ids,
                  "invalid or duplicate product ID")
         ids.add(identifier)
+        _require(_count(product.get("sequence_length")) and product["sequence_length"] == length,
+                 "sequence length mismatch")
+        if mode == "compact":
+            digest = product.get("sequence_sha256")
+            _require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+                     and digest not in sequences, "invalid or duplicate sequence hash")
+            sequences.add(digest)
+            _require("sources" not in product and "oriented_sequence" not in product,
+                     "compact warning contains full stats fields")
+            _require(_count(product.get("best_min_kmer_count")), "invalid warning k-mer count")
+            causes = product.get("assembly_status_causes")
+            _require(isinstance(causes, list) and all(isinstance(cause, str) for cause in causes),
+                     "invalid assembly warning causes")
+            fields = _description_fields(product)
+            _validate_warning_causes(fields)
+            _require(fields == _warning_description(sample_prefix, gene, index, length, causes, 4),
+                     "header disagrees with warning assessment")
+            continue
+
         sequence = product.get("oriented_sequence")
         _require(isinstance(sequence, str) and re.fullmatch("[ACGT]+", sequence) is not None,
                  "invalid literal sequence")
         _require(sequence not in sequences, "duplicate oriented sequence")
         sequences.add(sequence)
-        _require(_count(product.get("sequence_length"))
-                 and len(sequence) == product["sequence_length"] == length, "sequence length mismatch")
+        _require(len(sequence) == length, "sequence length mismatch")
         _require(product.get("sequence_sha256") == _digest(sequence), "sequence hash mismatch")
         sources = product.get("sources")
         _require(isinstance(sources, list) and sources, "missing source paths")
@@ -324,27 +385,14 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
                          and _count(run.get("end")) and 0 <= run["start"] < run["end"] <= length,
                          "invalid marker-covered run")
             _require(runs == expected_runs, "marker-covered runs disagree with marker union")
-        description = product.get("description")
-        _require(isinstance(description, str), "missing header description")
-        fields = {}
-        for token in description.split():
-            _require("=" in token, "malformed header field")
-            key, field_value = token.split("=", 1)
-            _require(key and key not in fields, "duplicate header field")
-            fields[key] = field_value
+        fields = _description_fields(product)
         if warnings:
             warning_causes = sorted(WARNING_CAUSES[cause] for cause in causes)
             _require(product.get("assembly_status_causes") == warning_causes,
                      "assembly warning causes disagree with source evidence")
-            expected_fields = {
-                "sample": sample_prefix, "gene": gene, "product": str(index),
-                "length": str(length), "assembly_status": "warning",
-                "assembly_status_causes": ",".join(warning_causes),
-            }
-            if output_version == 4:
-                expected_fields["target"] = expected_fields.pop("gene")
-                expected_fields["sequence_index"] = expected_fields.pop("product")
-                expected_fields["sequence_length"] = expected_fields.pop("length")
+            expected_fields = _warning_description(
+                sample_prefix, gene, index, length, warning_causes, output_version
+            )
             _require(fields == expected_fields, "header disagrees with warning assessment")
         else:
             expected_fields = {
@@ -364,18 +412,22 @@ def validate_metadata(entry, sample_prefix, combined=False, schema_version=None)
     if sequence_first:
         _require(not summary_sources or value["marker_detail_truncated"],
                  "summary-only sources lack aggregate detail flag")
-    _require(source_count == value["retained_path_records"]
-             - value["excluded_standard_equivalent_path_records"], "source path count mismatch")
+    expected_source_count = (value["retained_path_records"]
+                             - value["excluded_standard_equivalent_path_records"] - withheld_sources)
+    _require(expected_source_count >= count, "source path count mismatch")
+    if mode == "full":
+        _require(source_count == expected_source_count, "source path count mismatch")
     return filename
 
 
-def validate_fasta(entry, output_dir, combined=False, schema_version=2):
+def validate_fasta(entry, output_dir, combined=False, schema_version=2, mode="full"):
     """Bind uncertain records to metadata and validate the whole combined-file partition."""
     value = entry.get("uncertain_products")
     filename = entry.get("output_file") if combined else (value or {}).get("output_file")
     if not filename:
         return
-    expected = [(product["id"] + " " + product["description"], product["oriented_sequence"])
+    sequence_key = "sequence_sha256" if mode == "compact" else "oriented_sequence"
+    expected = [(product["id"] + " " + product["description"], product[sequence_key])
                 for product in (value or {}).get("products", [])]
     observed, header, sequence = [], None, []
     with (output_dir / filename).open() as stream:
@@ -419,4 +471,8 @@ def validate_fasta(entry, output_dir, combined=False, schema_version=2):
                         "kmer_count_mean", "kmer_count_median", "kmer_count_min", "kmer_count_max",
                     }, "invalid ordinary sequence header fields")
         observed = observed[count:]
+    if mode == "compact":
+        _require(all(re.fullmatch("[ACGT]+", sequence) for _, sequence in observed),
+                 "invalid warning sequence")
+        observed = [(header, _digest(sequence)) for header, sequence in observed]
     _require(observed == expected, "FASTA records disagree with structured candidates")

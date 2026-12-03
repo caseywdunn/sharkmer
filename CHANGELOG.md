@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2026-12-03
+
+### Added
+
+- Add the experimental `eukaryota` panel for screening genome-skimming and
+  whole-genome reads across eukaryotic lineages (#187).
+- Record the name, version, source, and exact YAML SHA-256 of each loaded
+  primer panel in compact and full `stats.yaml` (#207).
+- Summarize instrument, run, flowcell, lane, and index from recognized FASTQ
+  read names in `stats.yaml`. Use `--no-read-provenance` to skip collection
+  (#181).
+- Report per-primer k-mer evidence in `stats.yaml` to distinguish missing
+  matches, matches below the count cutoff, and supported primer matches
+  without a connecting path (#183).
+- Report the lengths and k-mer support of observed out-of-range paths in
+  `stats.yaml`, along with length and work limits reached by the search (#184).
+
+### Changed
+
+- Write compact `stats.yaml` by default. Use `--stats full` for detailed
+  diagnostics and scripts that used the v4.0 stats fields (#185).
+- Emit up to eight distinct warning sequences per target alongside standard
+  products. Rank candidates by k-mer support and report how many the cap
+  withheld in `stats.yaml` (#182).
+- Clarify how to confirm `humanmt-ATP8` products against taxonomic references
+  in the experimental `eukaryota` panel (#187).
+
+### Fixed
+
+- Use HTTPS for scheme-less ENA file links and retry transient FASTQ download
+  failures. Resume when the server verifies the file and byte range, and
+  report retries and bytes read in `stats.yaml` (#188).
+- Retry ENA downloads when a mirror returns a shorter file, rejects a valid
+  resume request, or responds with HTTP 403. Compare initial file lengths
+  with ENA metadata when available (#198).
+- Renew ENA's eight-retry budget after 4 MiB of compressed progress. Cap
+  jittered retry delays at 30 seconds and log the cause of each retry (#198).
+- Fit the requested sPCR node budget to the per-target graph allowance and
+  report the requested and effective limits. If a target runs out of graph
+  memory, other targets continue (#186).
+- Use an explicit ingestion milestone in the Linux file-limit test so the
+  release suite can run on kernels that hide wait-channel names (#200).
+
 ## [4.0.0] - 2026-11-21
 
 ### Changed
@@ -415,6 +458,7 @@ details.
 - Bioconda recipe for binary distribution
 - sharkmer_viewer Python tool for histogram visualization
 
+[Unreleased]: https://github.com/caseywdunn/sharkmer/compare/v4.0.0...dev
 [4.0.0]: https://github.com/caseywdunn/sharkmer/compare/v3.2.1...v4.0.0
 [3.2.1]: https://github.com/caseywdunn/sharkmer/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/caseywdunn/sharkmer/compare/v3.1.0...v3.2.0

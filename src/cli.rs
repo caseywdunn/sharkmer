@@ -397,6 +397,10 @@ pub(crate) struct Args {
     )]
     pub(crate) diagnose_withheld_paths: bool,
 
+    /// Stats detail level. Compact is the default.
+    #[arg(long, value_enum, help_heading = "Output")]
+    pub(crate) stats: Option<crate::stats::StatsMode>,
+
     /// Include bounded sequences with assembly warnings (already enabled by default)
     #[arg(
         long,
@@ -417,6 +421,10 @@ pub(crate) struct Args {
     /// no downstream consumer reads it. See caseywdunn/sharkmer#101.
     #[arg(long, help_heading = "Input", hide = true)]
     pub(crate) paired: bool,
+
+    /// Skip collecting sequencing provenance from FASTQ read names
+    #[arg(long, help_heading = "Input")]
+    pub(crate) no_read_provenance: bool,
 
     /// Override cache directory for remote reads
     #[arg(long, help_heading = "Cache")]
@@ -645,6 +653,7 @@ pub(crate) fn handle_early_exits(args: &Args) -> Result<()> {
 /// The parameter values drop before owners for parsed strings and arrays.
 pub(crate) struct CollectedPrimers {
     values: BudgetVec<pcr::PCRParams>,
+    panels: BudgetVec<preconfigured::bounded::PanelIdentity>,
     owners: BudgetVec<Owner>,
 }
 impl std::ops::Deref for CollectedPrimers {
@@ -663,16 +672,17 @@ impl CollectedPrimers {
     pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, pcr::PCRParams> {
         self.values.iter_mut()
     }
-    fn append(&mut self, group: Owned<Vec<pcr::PCRParams>>) -> Result<()> {
+    /// Panel identities share the owners of their parsed primer metadata.
+    pub(crate) fn panels(&self) -> &[preconfigured::bounded::PanelIdentity] {
+        &self.panels
+    }
+    fn append(&mut self, group: Owned<preconfigured::bounded::LoadedPanel>) -> Result<()> {
         self.owners.reserve_one()?;
-        let retained = group.iter().try_fold(0_u64, |total, value| {
-            total
-                .checked_add(value.configuration_bytes()?)
-                .context("Primer metadata size overflow")
-        })?;
-        let (values, owner) = group.into_parts();
+        let retained = group.metadata_bytes()?;
+        let (panel, owner) = group.into_parts();
         self.owners.push(owner)?;
-        for value in values {
+        self.panels.push(panel.identity)?;
+        for value in panel.primers {
             self.values.push(value)?;
         }
         self.owners
@@ -701,6 +711,7 @@ pub(crate) fn collect_pcr_params(
         .context("Primer owner capacity overflow")?;
     let mut pcr_runs = CollectedPrimers {
         values: BudgetVec::in_class(budget, MemoryClass::RetainedResults),
+        panels: BudgetVec::in_class(budget, MemoryClass::RetainedResults),
         owners: BudgetVec::with_capacity_in_class(groups, budget, MemoryClass::RetainedResults)?,
     };
     for panel_name in &args.pcr_panel {

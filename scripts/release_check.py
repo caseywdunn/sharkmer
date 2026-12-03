@@ -164,7 +164,7 @@ def check_panels(binary: Path) -> None:
     validator_type.check_schema(schema)
     validator = validator_type(schema)
     panels = sorted((ROOT / "panels").glob("*.yaml"))
-    require(len(panels) == 9, "Expected all nine built-in panels")
+    require(len(panels) == 10, "Expected all ten built-in panels")
     fixture = ROOT / "tests/fixtures/ERR571460_100k_R1.fastq.gz"
     with tempfile.TemporaryDirectory(prefix="sharkmer-panels-") as directory:
         for panel in panels + [ROOT / "panels/examples/reference.yaml"]:
@@ -198,7 +198,8 @@ def check_panels(binary: Path) -> None:
                     f"Dry run wrote outputs: {panel.stem}",
                 )
     print(
-        "Panels passed: 10 schemas, 9 embedded exports, 19 loader dry runs",
+        f"Panels passed: {len(panels) + 1} schemas, {len(panels)} embedded exports, "
+        f"{2 * len(panels) + 1} loader dry runs",
         flush=True,
     )
 

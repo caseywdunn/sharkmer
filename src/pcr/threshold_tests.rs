@@ -59,6 +59,62 @@ fn run_pcr(counts: &KmerCounts, params: &PCRParams) -> PcrOutcome {
 }
 
 #[test]
+fn primer_evidence_distinguishes_absence_low_count_and_disconnection() {
+    let mut counts = KmerCounts::new(&7);
+    for (kmer, copies) in [
+        ("ACTGTAG", 1),
+        ("AGCCGAG", 7),
+        ("GGTTACG", 3),
+        ("CTGGCCT", 4),
+    ] {
+        for _ in 0..copies {
+            counts.ingest_seq(kmer).unwrap();
+        }
+    }
+    let mut params = crate::cli::parse_pcr_primers_string(
+        "name=evidence,forward=AC,reverse=GC,trim=2,mismatches=0,min-count=2,min-length=7,max-length=40",
+    )
+    .unwrap();
+    let absent = run_pcr(&counts, &params);
+    assert_eq!(
+        absent.failure_reason.as_deref(),
+        Some("forward primer k-mers found only below min-count, reverse primer not found")
+    );
+    let evidence = absent.primer_kmer_evidence.unwrap();
+    assert_eq!(evidence.min_count, 2);
+    assert_eq!(evidence.forward.distinct_kmers, 1);
+    assert_eq!(evidence.forward.total_count, 1);
+    assert_eq!(evidence.forward.max_count, 1);
+    assert_eq!(evidence.forward.kmers_at_or_above_min_count, 0);
+    assert_eq!(
+        evidence.reverse,
+        primers::DirectionalPrimerEvidence::default()
+    );
+
+    params.forward_seq = "AG".into();
+    params.reverse_seq = "GG".into();
+    let disconnected = run_pcr(&counts, &params);
+    assert_eq!(
+        disconnected.failure_reason.as_deref(),
+        Some("no start-to-end connectivity established at this threshold")
+    );
+    let evidence = disconnected.primer_kmer_evidence.unwrap();
+    assert_eq!(evidence.forward.kmers_at_or_above_min_count, 2);
+    assert_eq!(evidence.reverse.kmers_at_or_above_min_count, 1);
+
+    params.forward_seq = "AC".into();
+    params.mismatches = 1;
+    params.max_primer_kmers = 1;
+    let evidence = run_pcr(&counts, &params).primer_kmer_evidence.unwrap();
+    assert_eq!(evidence.forward.distinct_kmers, 3);
+    assert_eq!(evidence.forward.total_count, 12);
+    assert_eq!(evidence.reverse.distinct_kmers, 3);
+    assert_eq!(evidence.reverse.total_count, 14);
+    assert_eq!(evidence.reverse.max_count, 7);
+    assert_eq!(evidence.reverse.kmers_at_or_above_min_count, 3);
+}
+
+#[test]
 fn lower_threshold_is_tried_after_connected_path_is_too_long() {
     let (targets, params) = synthetic_targets(&[400, 180]);
     let counts = counts_for(&[(&targets[0], 100), (&targets[1], 4)]);
@@ -92,17 +148,44 @@ fn lower_threshold_is_tried_after_connected_path_is_too_long() {
 
 #[test]
 fn out_of_range_products_report_length_failure() {
-    for target_length in [160, 400] {
+    for (target_length, expected_reason) in [
+        (160, "completed paths were shorter than min-length"),
+        (400, "completed paths were longer than max-length"),
+        (
+            900,
+            "search reached max-length before an end primer was found",
+        ),
+    ] {
         let (targets, params) = synthetic_targets(&[target_length]);
         let counts = counts_for(&[(&targets[0], 100)]);
 
         let outcome = run_pcr(&counts, &params);
 
         assert!(outcome.records.is_empty());
-        assert_eq!(
-            outcome.failure_reason.as_deref(),
-            Some("connectivity found but no path satisfied the requested length range")
-        );
+        assert_eq!(outcome.failure_reason.as_deref(), Some(expected_reason));
+        let lengths = outcome
+            .threshold_diagnostics
+            .last()
+            .unwrap()
+            .length_diagnostics
+            .unwrap();
+        if target_length == 900 {
+            assert!(lengths.reached_max_length_without_end_primer > 0);
+            assert!(lengths.below_min_length.is_none());
+            assert!(lengths.above_max_length.is_none());
+            assert!(lengths.long_path_search.is_some());
+        } else {
+            let measured = if target_length < params.min_length {
+                lengths.below_min_length
+            } else {
+                lengths.above_max_length
+            }
+            .unwrap();
+            assert_eq!(measured.completed_paths, 1);
+            assert_eq!(measured.shortest, measured.longest);
+            assert_eq!(measured.shortest.sequence_length, target_length);
+            assert_eq!(measured.shortest.min_kmer_count, 100);
+        }
     }
 }
 
@@ -118,6 +201,14 @@ fn exact_length_boundaries_are_valid() {
 
         assert_eq!(outcome.records.len(), 1);
         assert_eq!(outcome.records[0].seq(), targets[0].as_bytes());
+        assert!(
+            outcome
+                .threshold_diagnostics
+                .last()
+                .unwrap()
+                .length_diagnostics
+                .is_none()
+        );
     }
 }
 
