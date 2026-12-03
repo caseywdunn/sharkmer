@@ -557,6 +557,73 @@ fn adaptive_spill_preserves_one_shot_counts_products_and_threading_evidence() {
 }
 
 #[test]
+fn spilled_counts_are_copied_to_memory_for_pcr_when_they_fit() {
+    let (bytes, primers) = input();
+    let temporary = tempfile::tempdir().unwrap();
+    for min_count in ["2", "1"] {
+        let baseline = tempfile::tempdir().unwrap();
+        let output = run(
+            baseline.path(),
+            temporary.path(),
+            "memory",
+            2,
+            &bytes,
+            &primers,
+            &["--min-kmer-count", min_count],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (expected, reference) = result(baseline.path());
+        assert!(reference.get("pcr_count_table").is_none());
+
+        let directory = tempfile::tempdir().unwrap();
+        let output = run(
+            directory.path(),
+            temporary.path(),
+            "adaptive",
+            1,
+            &bytes,
+            &primers,
+            &[
+                "--count-table-budget-mib",
+                "1",
+                "--min-kmer-count",
+                min_count,
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (observed, stats) = result(directory.path());
+        assert_eq!(
+            stats["count_store"]["backend"].as_str(),
+            Some("checksummed_sorted_file")
+        );
+        assert_eq!(observed, expected);
+        assert_eq!(stats["pcr_results"], reference["pcr_results"]);
+        if min_count == "2" {
+            // Noise reads are singletons; only target k-mers are PCR-usable.
+            let table = &stats["pcr_count_table"];
+            assert_eq!(table["minimum_count"].as_u64(), Some(2));
+            let keys = table["distinct_keys"].as_u64().unwrap();
+            assert!(keys > 0);
+            assert!(keys < stats["count_store"]["distinct_keys"].as_u64().unwrap() / 100);
+            assert!(table["table_bytes"].as_u64().unwrap() <= 1 << 20);
+        } else {
+            // Every k-mer is PCR-usable, so the copy would exceed the table
+            // allowance that the store spilled from: PCR reads the disk store.
+            assert!(stats.get("pcr_count_table").is_none());
+        }
+        assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn adaptive_failure_after_spill_cannot_publish_a_partial_input() {
     let (bytes, primers) = input();
     let mut invalid = bytes.clone();

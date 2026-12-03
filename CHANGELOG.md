@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- PCR no longer slows to hours when counting spills to disk
+  ([#212](https://github.com/caseywdunn/sharkmer/issues/212)). Before PCR,
+  sharkmer copies the k-mers with count >= `--min-kmer-count` from the spilled
+  store into one in-memory table sized within the count-table allowance; most
+  spilled k-mers are singletons, so the copy is much smaller than the store.
+  Each lookup previously searched checksummed disk pages behind one lock shared
+  by all targets. On 8M reads of a mouse genome (SRR067604, default 12G
+  budget) PCR took 95 s instead of 12,960 s. Counts and products are
+  unchanged; if the copy does not fit, PCR reads the disk store as before.
+  `stats.yaml` reports the copy as `pcr_count_table`.
+
 ## [4.1.0] - 2026-12-03
 
 ### Added

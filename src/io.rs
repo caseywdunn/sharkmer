@@ -2,7 +2,8 @@ use crate::input_identity::{IdentityWorkerSummary, IdentityWriter, SelectedDiges
 use crate::kmer::adaptive::{AdaptiveCountBuilder, AdaptiveStore};
 use crate::kmer::budget::collections::BudgetVec;
 use crate::kmer::budget::{
-    DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceLimits,
+    DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceExhausted,
+    ResourceLimits,
 };
 use crate::kmer::external::{ExternalCountBuilder, ExternalMetrics};
 use crate::kmer::identity::{CanonicalKey, KmerSize, visit_canonical_windows};
@@ -745,6 +746,84 @@ impl FinalCounts {
             Self::Exact { run_budget, .. } => Some(run_budget),
             Self::Legacy(_) => None,
         }
+    }
+
+    /// Copy the counts that PCR can use (count >= `minimum`) into one
+    /// in-memory table when the finalized counts spilled to disk.
+    ///
+    /// Graph extension looks up k-mers at random. On a spilled store each
+    /// lookup is a binary search over checksummed disk pages behind one lock
+    /// shared by all targets, so deep runs spent hours in PCR (#212). Most
+    /// spilled k-mers are singletons, so the PCR-usable subset is much
+    /// smaller than the store. The table is sized once, within the count-table
+    /// allowance that the spilled counter no longer uses. Returns `None` when
+    /// the counts are already in memory or the copy would not fit; PCR then
+    /// reads the disk store as before. Lookups give the same counts either way.
+    pub(crate) fn pcr_memory_table(
+        &self,
+        minimum: u32,
+    ) -> Result<Option<(MemoryCountStore, crate::stats::PcrCountTableSummary)>> {
+        let Self::Exact {
+            store, run_budget, ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let spilled = match store {
+            ExactStore::Disk { .. } => true,
+            ExactStore::AdaptiveSharded { store, .. } => store.metrics().disk_shards > 0,
+            _ => false,
+        };
+        if !spilled {
+            return Ok(None);
+        }
+        let start = std::time::Instant::now();
+        let minimum = NonZeroU64::new(u64::from(minimum)).unwrap_or(NonZeroU64::MIN);
+        let source = store.as_store();
+        let metadata = source.metadata();
+        let mut keys = 0usize;
+        source.visit(&mut |_, count| {
+            keys += usize::from(count >= minimum);
+            Ok(())
+        })?;
+        let mut builder = match MemoryCountBuilder::with_capacity(
+            metadata.k,
+            Arc::clone(run_budget),
+            metadata.max_lookup_batch,
+            keys,
+        ) {
+            Ok(builder) => builder,
+            Err(error) if error.downcast_ref::<ResourceExhausted>().is_some() => {
+                info!(
+                    "Counts with count >= {} ({} k-mers) do not fit in memory; PCR reads counts from disk",
+                    minimum,
+                    format_count(keys as u64)
+                );
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        source.visit(&mut |key, count| {
+            if count >= minimum {
+                builder.add(key, count)?;
+            }
+            Ok(())
+        })?;
+        let table = builder.finalize(metadata.selected_input_sha256);
+        let summary = crate::stats::PcrCountTableSummary {
+            minimum_count: minimum.get(),
+            distinct_keys: table.metadata().distinct_keys,
+            table_bytes: table.table_bytes(),
+            build_s: start.elapsed().as_secs_f64(),
+        };
+        info!(
+            "Copied {} k-mers with count >= {} from disk to memory for PCR ({}, {})",
+            format_count(summary.distinct_keys),
+            minimum,
+            format_bytes(summary.table_bytes as u64),
+            format_duration(start.elapsed())
+        );
+        Ok(Some((table, summary)))
     }
 
     /// Borrow an assembly view without copying global counts.
