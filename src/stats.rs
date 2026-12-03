@@ -201,7 +201,7 @@ pub(crate) struct CountFingerprint {
 
 /// Structured run statistics, serialized as YAML.
 #[derive(Serialize)]
-pub(crate) struct RunStats {
+pub(crate) struct RunStats<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) process_address_space: Option<crate::process_memory::ProcessAddressSpace>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,6 +241,7 @@ pub(crate) struct RunStats {
     pub(crate) count_fingerprint: Option<CountFingerprint>,
     pub(crate) peak_memory_bytes: u64,
     pub(crate) stage_timings: StageTimings,
+    pub(crate) pcr_panels: &'a [pcr::preconfigured::bounded::PanelIdentity],
     #[serde(skip_serializing_if = "BudgetVec::is_empty")]
     pub(crate) pcr_results: BudgetVec<PcrGeneResult>,
 }
@@ -573,7 +574,7 @@ pub(crate) fn run_pcr(
 
 /// Write run statistics as a YAML file.
 pub(crate) fn write_stats(
-    run_stats: &RunStats,
+    run_stats: &RunStats<'_>,
     output_transaction: &mut OutputTransaction,
 ) -> Result<()> {
     info!("Writing stats to file...");
@@ -589,7 +590,7 @@ pub(crate) fn write_stats(
 }
 
 /// Print the final summary line to stderr.
-pub(crate) fn print_summary(run_stats: &RunStats, elapsed: std::time::Duration) {
+pub(crate) fn print_summary(run_stats: &RunStats<'_>, elapsed: std::time::Duration) {
     let elapsed_str = format_duration(elapsed);
     let reads_str = format_count(run_stats.n_reads_read);
 

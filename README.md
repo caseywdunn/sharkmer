@@ -139,6 +139,13 @@ contribute to `n_reads_unparsed`. The summary keeps up to 64 input formats
 and 64 groups. Reads in omitted groups contribute to `other` and set `truncated`.
 Use `--no-read-provenance` to skip collection and omit the header example.
 
+Both stats modes record each loaded panel in `pcr_panels`. The list includes
+its name, version, source, and the SHA-256 of the exact YAML bytes used by
+Sharkmer. The path gives the supplied filename or URL for external panels.
+The gene count reflects the active primer entries after deprecated entries
+are removed. A run that uses only individual primer specifications has an
+empty panel list. See the [panel provenance schema](schemas/stats/pcr-panels.json).
+
 Each target's `primer_kmer_evidence` reports `distinct_kmers`, `total_count`,
 `max_count`, and `kmers_at_or_above_min_count` for the `forward` and `reverse`
 primers, using the target's `min_count`. It counts each k-mer once per primer

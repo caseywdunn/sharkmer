@@ -3,8 +3,71 @@ use super::*;
 use crate::configuration::{self, Owned};
 use crate::kmer::budget::collections::{BudgetMap, BudgetVec};
 use crate::kmer::budget::{MemoryClass, ResourceBudget};
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::Arc;
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PanelSource {
+    Builtin,
+    File,
+    Url,
+}
+
+impl PanelSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Builtin => "built-in panel",
+            Self::File => "panel file",
+            Self::Url => "panel URL",
+        }
+    }
+}
+
+/// Identity of the exact YAML used to load a primer panel.
+#[derive(serde::Serialize)]
+pub(crate) struct PanelIdentity {
+    name: String,
+    source: PanelSource,
+    path: Option<String>,
+    panel_version: Option<String>,
+    schema_version: String,
+    status: Option<String>,
+    sha256: String,
+    n_genes: usize,
+}
+
+/// Parsed primers and the metadata that identifies their configuration.
+pub(crate) struct LoadedPanel {
+    pub(crate) primers: Vec<PCRParams>,
+    pub(crate) identity: PanelIdentity,
+}
+
+impl LoadedPanel {
+    /// Retained allocations other than the primer vector itself.
+    pub(crate) fn metadata_bytes(&self) -> Result<u64> {
+        let identity = &self.identity;
+        let fields = [
+            Some(&identity.name),
+            identity.path.as_ref(),
+            identity.panel_version.as_ref(),
+            Some(&identity.schema_version),
+            identity.status.as_ref(),
+            Some(&identity.sha256),
+        ];
+        let bytes = fields.iter().flatten().try_fold(0_u64, |total, field| {
+            total
+                .checked_add(field.capacity() as u64)
+                .context("Panel metadata size overflow")
+        })?;
+        self.primers.iter().try_fold(bytes, |total, primer| {
+            total
+                .checked_add(primer.configuration_bytes()?)
+                .context("Panel metadata size overflow")
+        })
+    }
+}
 
 fn read_body(
     mut reader: impl Read,
@@ -45,13 +108,13 @@ fn read_body(
 fn decode(
     input: &[u8],
     source: &str,
-    kind: &str,
+    kind: PanelSource,
     budget: Option<&Arc<ResourceBudget>>,
-) -> Result<Owned<Vec<PCRParams>>> {
+) -> Result<Owned<LoadedPanel>> {
     let (data, mut owner) = configuration::yaml::<PanelFile>(input, budget)?.into_parts();
     let mut panel = data;
     {
-        let label = if kind == "built-in panel" {
+        let label = if matches!(kind, PanelSource::Builtin) {
             Some(owner.text(format_args!("built-in panel '{source}'"))?)
         } else {
             None
@@ -101,7 +164,7 @@ fn decode(
             }
             _ => owner.text(format_args!("{prefix}_{gene}"))?,
         };
-        primer.source = owner.text(format_args!("{kind} '{source}'"))?;
+        primer.source = owner.text(format_args!("{} '{source}'", kind.label()))?;
         if primer.deprecated {
             let mut message = owner.text(format_args!(
                 "Panel '{}': skipping deprecated primer '{}'.",
@@ -117,28 +180,44 @@ fn decode(
         }
     }
     panel.primers.retain(|primer| !primer.deprecated);
-    let primers = std::mem::take(&mut panel.primers);
-    drop(panel);
-    let bytes = primers.iter().try_fold(
-        crate::kmer::budget::collections::bytes::<PCRParams>(primers.capacity())?,
-        |total, primer| {
-            total
-                .checked_add(primer.configuration_bytes()?)
-                .context("Panel retained size overflow")
+    let identity = PanelIdentity {
+        name: std::mem::take(&mut panel.name),
+        source: kind,
+        path: (!matches!(kind, PanelSource::Builtin))
+            .then(|| owner.text(format_args!("{source}")))
+            .transpose()?,
+        panel_version: panel.panel_version.take(),
+        schema_version: match panel.schema_version.take() {
+            Some(version) => version,
+            None => owner.text(format_args!("1"))?,
         },
-    )?;
+        status: panel.status.take(),
+        sha256: owner.text(format_args!("{:x}", Sha256::digest(input)))?,
+        n_genes: panel.primers.len(),
+    };
+    let loaded = LoadedPanel {
+        primers: std::mem::take(&mut panel.primers),
+        identity,
+    };
+    drop(panel);
+    let bytes = loaded
+        .metadata_bytes()?
+        .checked_add(crate::kmer::budget::collections::bytes::<PCRParams>(
+            loaded.primers.capacity(),
+        )?)
+        .context("Panel retained size overflow")?;
     owner.retain_bytes(bytes)?;
-    Ok(owner.finish(primers))
+    Ok(owner.finish(loaded))
 }
 
 /// Load only the requested built-in panel, retaining its parsed allocations.
 pub(crate) fn builtin(
     name: &str,
     budget: Option<&Arc<ResourceBudget>>,
-) -> Result<Owned<Vec<PCRParams>>> {
+) -> Result<Owned<LoadedPanel>> {
     let sources = get_builtin_panel_sources();
     if let Some((_, text)) = sources.iter().find(|(candidate, _)| *candidate == name) {
-        return decode(text.as_bytes(), name, "built-in panel", budget);
+        return decode(text.as_bytes(), name, PanelSource::Builtin, budget);
     }
     let mut owner = configuration::Owner::new(budget)?;
     let mut available = String::new();
@@ -155,7 +234,7 @@ pub(crate) fn builtin(
 pub(crate) fn source(
     source: &str,
     budget: Option<&Arc<ResourceBudget>>,
-) -> Result<Owned<Vec<PCRParams>>> {
+) -> Result<Owned<LoadedPanel>> {
     if is_url(source) {
         log::info!("Downloading primer panel from {}", source);
         let response = crate::http::panel(source).with_context(|| {
@@ -166,7 +245,7 @@ pub(crate) fn source(
         })?;
         let input = read_body(response, 0, Some(MAX_PANEL_YAML_BYTES), budget)
             .with_context(|| format!("Failed to read panel response body from URL: {source}"))?;
-        decode(&input, source, "panel URL", budget)
+        decode(&input, source, PanelSource::Url, budget)
             .with_context(|| format!("Downloaded panel from {source} but failed to parse as YAML"))
     } else {
         let file = std::fs::File::open(source)
@@ -175,7 +254,7 @@ pub(crate) fn source(
             .context("Panel file exceeds supported platform size")?;
         let input = read_body(file, capacity, None, budget)
             .with_context(|| format!("Failed to read panel file: {source}"))?;
-        decode(&input, source, "panel file", budget).with_context(|| format!("Failed to parse panel file '{source}'. Check for YAML syntax errors and ensure all primer fields are valid."))
+        decode(&input, source, PanelSource::File, budget).with_context(|| format!("Failed to parse panel file '{source}'. Check for YAML syntax errors and ensure all primer fields are valid."))
     }
 }
 
@@ -205,12 +284,9 @@ mod tests {
                 primer.source = format!("built-in panel '{name}'");
             }
             let new = builtin(name, Some(&ledger)).unwrap();
-            assert_eq!(format!("{old:?}"), format!("{:?}", &*new));
-            let actual = new
-                .iter()
-                .map(|primer| primer.configuration_bytes().unwrap())
-                .sum::<u64>()
-                + (new.capacity() * size_of::<PCRParams>()) as u64;
+            assert_eq!(format!("{old:?}"), format!("{:?}", &new.primers));
+            let actual = new.metadata_bytes().unwrap()
+                + (new.primers.capacity() * size_of::<PCRParams>()) as u64;
             assert_eq!(ledger.snapshot().reserved_memory_bytes, actual);
             drop(new);
             assert_eq!(ledger.snapshot().reserved_memory_bytes, 0);
@@ -223,7 +299,7 @@ mod tests {
             primer.source = format!("panel file '{path}'");
         }
         let new = source(path, Some(&ledger)).unwrap();
-        assert_eq!(format!("{old:?}"), format!("{:?}", &*new));
+        assert_eq!(format!("{old:?}"), format!("{:?}", &new.primers));
         drop(new);
         assert_eq!(ledger.snapshot().reserved_memory_bytes, 0);
     }
@@ -245,7 +321,7 @@ mod tests {
         assert_eq!(small.snapshot().reserved_memory_bytes, 0);
         let sufficient = budget(64 << 20);
         let params = source(path.to_str().unwrap(), Some(&sufficient)).unwrap();
-        assert_eq!(params.len(), 1);
+        assert_eq!(params.primers.len(), 1);
         // Top-level notes have dropped rather than remaining charged in PCR.
         assert!(sufficient.snapshot().reserved_memory_bytes < 8192);
         drop(params);
@@ -316,12 +392,14 @@ mod network_tests {
         for primer in &mut old {
             primer.source = format!("panel URL '{url}'");
         }
-        assert_eq!(format!("{old:?}"), format!("{:?}", &*params));
-        let actual = params
-            .iter()
-            .map(|p| p.configuration_bytes().unwrap())
-            .sum::<u64>()
-            + (params.capacity() * size_of::<PCRParams>()) as u64;
+        assert_eq!(format!("{old:?}"), format!("{:?}", &params.primers));
+        assert_eq!(params.identity.path.as_deref(), Some(url.as_str()));
+        assert_eq!(
+            params.identity.sha256,
+            format!("{:x}", Sha256::digest(text))
+        );
+        let actual = params.metadata_bytes().unwrap()
+            + (params.primers.capacity() * size_of::<PCRParams>()) as u64;
         assert_eq!(ledger.snapshot().reserved_memory_bytes, actual);
         drop(params);
         assert_eq!(ledger.snapshot().reserved_memory_bytes, 0);
@@ -378,7 +456,7 @@ mod allocator_tests {
             return;
         }
         let base = std::fs::read_to_string("tests/fixtures/test_panel.yaml").unwrap();
-        drop(decode(base.as_bytes(), "fixture", "panel file", None).unwrap());
+        drop(decode(base.as_bytes(), "fixture", PanelSource::File, None).unwrap());
         for width in [1, 128, 4096] {
             let value = "Σßλ".repeat(width);
             let input = format!(
@@ -398,7 +476,13 @@ mod allocator_tests {
             let _ = ledger.snapshot();
             let baseline = crate::PEAK_ALLOC.current_usage();
             crate::PEAK_ALLOC.reset_peak_usage();
-            let params = decode(input.as_bytes(), "fixture", "panel file", Some(&ledger)).unwrap();
+            let params = decode(
+                input.as_bytes(),
+                "fixture",
+                PanelSource::File,
+                Some(&ledger),
+            )
+            .unwrap();
             let observed_peak = crate::PEAK_ALLOC.peak_usage().saturating_sub(baseline);
             let observed_retained = crate::PEAK_ALLOC.current_usage().saturating_sub(baseline);
             let snapshot = ledger.snapshot();
@@ -412,7 +496,7 @@ mod allocator_tests {
                 "panel_configuration_allocator width={width} peak={observed_peak} reserved_peak={} retained={observed_retained} reserved_retained={}",
                 snapshot.peak_reserved_memory_bytes, snapshot.reserved_memory_bytes
             );
-            assert_eq!(params.len(), 1);
+            assert_eq!(params.primers.len(), 1);
             drop(params);
             assert_eq!(crate::PEAK_ALLOC.current_usage(), baseline);
             assert_eq!(ledger.snapshot().reserved_memory_bytes, 0);
