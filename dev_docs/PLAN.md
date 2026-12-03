@@ -177,7 +177,11 @@ storage.
    each loaded panel, with the SHA-256 computed from the same bytes used by
    the parser. Check the embedded panel and a file whose bytes change while
    its primers stay the same.
-   [#207](https://github.com/caseywdunn/sharkmer/issues/207)
+   **Gate met locally 2026-12-03.** The CLI test passed in compact and full
+   modes on both counting backends. The URL test matched the checksum of the
+   decoded YAML. The embedded eukaryota 0.3.1 YAML matches `f32d0cb`.
+   [#207](https://github.com/caseywdunn/sharkmer/issues/207) ·
+   [PR #208](https://github.com/caseywdunn/sharkmer/pull/208)
 
 ### Release gate
 
