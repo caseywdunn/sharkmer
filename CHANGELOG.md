@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add the experimental `eukaryota` panel for screening genome-skimming and
   whole-genome reads across eukaryotic lineages (#187).
+- Record the name, version, source, and exact YAML SHA-256 of each loaded
+  primer panel in compact and full `stats.yaml` (#207).
 - Summarize instrument, run, flowcell, lane, and index from recognized FASTQ
   read names in `stats.yaml`. Use `--no-read-provenance` to skip collection
   (#181).

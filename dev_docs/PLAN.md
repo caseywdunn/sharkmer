@@ -140,7 +140,10 @@ storage.
    backoff capped at 30 seconds. Log retry causes, exhaustion, and files that
    cannot be safely resumed. Gate — a progressing stream recovers after using
    more than one retry window. Repeated drops with limited progress stop within
-   one window. [Concurrent retest](https://github.com/caseywdunn/sharkmer/issues/198#issuecomment-7358032238)
+   one window. **Gate met 2026-12-03.** The fixtures passed on both backends.
+   At `f32d0cb`, all 12 concurrent HTTPS streams completed and reproduced
+   previous selected-read digests and FASTA products.
+   [Concurrent retest](https://github.com/caseywdunn/sharkmer/issues/198#issuecomment-7362234206)
 7. **Default to compact stats.** Land the new summaries first, then add
    `--stats compact` and `--stats full`. Both keep run and target summaries,
    provenance, product IDs and lengths, warning evidence, and the fields used
@@ -170,6 +173,11 @@ storage.
    output in four held-out positive controls and recovered both Alu products
    and a reference-supported ATP8 product in the human control.
    [#187](https://github.com/caseywdunn/sharkmer/issues/187)
+9. **Identify the panel in the run stats.** Gate — both stats modes identify
+   each loaded panel, with the SHA-256 computed from the same bytes used by
+   the parser. Check the embedded panel and a file whose bytes change while
+   its primers stay the same.
+   [#207](https://github.com/caseywdunn/sharkmer/issues/207)
 
 ### Release gate
 
@@ -185,8 +193,9 @@ storage.
 - Verify that the file-limit regression test preserves its independent
   descriptor census on Linux kernels that hide wait-channel names. Run it
   with both count backends, including on Misha. **Status:** both backends
-  passed the targeted test on Bouchet on 2026-12-02. Direct verification on
-  Misha is pending.
+  passed the targeted test on Bouchet on 2026-12-02. The maintainer accepted
+  the fix and requested closure on 2026-12-03. Direct Misha verification was
+  waived for this release.
   [#200](https://github.com/caseywdunn/sharkmer/issues/200)
 - Review the warning-retention comparison and representative panel evidence.
   The wider nine-panel and low-coverage policy work follows under #129 and the
@@ -200,13 +209,16 @@ storage.
   which warning outputs and reported limits can change. Obtain user approval
   to release. **Status:** the interface changes are documented in the
   [changelog](../CHANGELOG.md) and [annotation conventions](SEQUENCE_ANNOTATIONS.md).
-  Release approval is pending.
+  The maintainer approved the v4.1.0 release on 2026-12-03. The ongoing archive
+  trials are independent of the release. Freeze the built-in eukaryota panel
+  at 0.3.1.
 
 ## Later — Archive-scale follow-ups
 
 - [ ] [#199](https://github.com/caseywdunn/sharkmer/issues/199) — Evaluate how
   to reduce off-target warning-only products while preserving reference-backed
-  recoveries from the frozen #182 comparison.
+  recoveries from the frozen #182 comparison. Use downstream census filtering
+  for the v4.1 pilot and full run.
 - [ ] [#201](https://github.com/caseywdunn/sharkmer/issues/201) — Parse flowcell
   and lane from MGI/DNBSEQ read names for provenance.
 

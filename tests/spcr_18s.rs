@@ -23,6 +23,75 @@ fn deterministic_dna(mut state: u64, length: usize) -> String {
         .collect()
 }
 
+#[test]
+fn stats_report_the_exact_bytes_of_each_loaded_panel_in_both_modes() {
+    use serde_yaml_ng::Value;
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let panel = directory.path().join("test_panel.yaml");
+    let mut bytes = include_bytes!("fixtures/test_panel.yaml").to_vec();
+    let mut checksums = Vec::new();
+    for stats_mode in ["compact", "full"] {
+        fs::write(&panel, &bytes).unwrap();
+        let output = Command::new(sharkmer_bin())
+            .args(["--pcr-panel", "eukaryota", "--pcr-panel-file"])
+            .arg(&panel)
+            .args(["--stats", stats_mode, "--max-reads", "100", "-t", "2"])
+            .args(["-s", stats_mode, "-o"])
+            .arg(directory.path())
+            .arg(fixture_path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stats: Value = serde_yaml_ng::from_str(
+            &fs::read_to_string(directory.path().join(format!("{stats_mode}.stats.yaml"))).unwrap(),
+        )
+        .unwrap();
+        let panels = stats["pcr_panels"].as_sequence().unwrap();
+        assert_eq!(panels.len(), 2);
+        let builtin = &panels[0];
+        let builtin_bytes = include_bytes!("../panels/eukaryota.yaml");
+        let builtin_yaml: Value = serde_yaml_ng::from_slice(builtin_bytes).unwrap();
+        assert_eq!(builtin["name"].as_str(), Some("eukaryota"));
+        assert_eq!(builtin["source"].as_str(), Some("builtin"));
+        assert!(builtin["path"].is_null());
+        assert_eq!(builtin["panel_version"], builtin_yaml["panel_version"]);
+        assert_eq!(builtin["schema_version"].as_str(), Some("2"));
+        assert_eq!(builtin["status"].as_str(), Some("experimental"));
+        assert_eq!(
+            builtin["sha256"].as_str().unwrap(),
+            format!("{:x}", Sha256::digest(builtin_bytes))
+        );
+        assert_eq!(
+            builtin["n_genes"].as_u64().unwrap() as usize,
+            builtin_yaml["primers"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter(|primer| primer["deprecated"].as_bool() != Some(true))
+                .count()
+        );
+        let local = &panels[1];
+        assert_eq!(local["name"].as_str(), Some("test_panel"));
+        assert_eq!(local["source"].as_str(), Some("file"));
+        assert_eq!(local["path"].as_str(), panel.to_str());
+        assert!(local["panel_version"].is_null());
+        assert_eq!(local["schema_version"].as_str(), Some("1"));
+        assert!(local["status"].is_null());
+        assert_eq!(local["n_genes"].as_u64(), Some(1));
+        let checksum = local["sha256"].as_str().unwrap();
+        assert_eq!(checksum, format!("{:x}", Sha256::digest(&bytes)));
+        checksums.push(checksum.to_owned());
+        bytes.extend_from_slice(b"\n# An edit that leaves the loaded primers unchanged.\n");
+    }
+    assert_ne!(checksums[0], checksums[1]);
+}
+
 /// Integration test: verify that sharkmer recovers 18S from ERR571460 (Porites lutea)
 /// using the cnidaria primer panel with 100k reads.
 #[test]

@@ -12,7 +12,9 @@ use std::mem::{align_of, size_of};
 use std::sync::Arc;
 
 /// Reserve before the output transaction creates the staged stats file.
-pub(super) fn prepare(stats: &super::RunStats) -> Result<Prepared<'_, super::RunStats>> {
+pub(super) fn prepare<'a, 'b>(
+    stats: &'a super::RunStats<'b>,
+) -> Result<Prepared<'a, super::RunStats<'b>>> {
     Prepared::new(stats, stats.sample.budget())
 }
 

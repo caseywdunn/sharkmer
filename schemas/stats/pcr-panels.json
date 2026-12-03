@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Sharkmer stats.yaml panel provenance",
+  "description": "The pcr_panels field in compact and full run statistics.",
+  "type": "object",
+  "required": ["pcr_panels"],
+  "properties": {
+    "pcr_panels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "source", "path", "panel_version", "schema_version", "status", "sha256", "n_genes"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "source": { "enum": ["builtin", "file", "url"] },
+          "path": { "type": ["string", "null"], "description": "Supplied filename or URL. Null for a built-in panel." },
+          "panel_version": { "type": ["string", "null"] },
+          "schema_version": { "type": "string", "description": "Legacy panels with no declared schema version use 1." },
+          "status": { "type": ["string", "null"] },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Digest of the panel YAML bytes passed to the loader." },
+          "n_genes": { "type": "integer", "minimum": 0, "description": "Primer entries remaining after deprecated entries are removed." }
+        }
+      }
+    }
+  }
+}

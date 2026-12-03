@@ -444,6 +444,7 @@ fn main() -> Result<()> {
             pcr_s,
             pipeline_total_s: start_run.elapsed().as_secs_f64(),
         },
+        pcr_panels: pcr_runs.panels(),
         pcr_results,
     };
 
