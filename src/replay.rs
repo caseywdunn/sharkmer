@@ -151,6 +151,9 @@ pub(crate) struct ReplayWriter {
     buffer: Buffer,
     header: [u8; HEADER],
     records: u64,
+    /// Smallest index the next record may have. Indices are input positions,
+    /// so reads skipped for non-ACGTN characters (#214) leave gaps.
+    next_index: u64,
     bases: u64,
     selected: Sha256,
     stream: Sha256,
@@ -189,6 +192,7 @@ impl ReplayWriter {
             buffer: Buffer::new(budget, max_frame_bytes)?,
             header,
             records: 0,
+            next_index: 0,
             bases: 0,
             selected: selected_hash(),
             stream,
@@ -208,7 +212,10 @@ impl ReplayWriter {
 
     fn add_record(&mut self, record: ReplayRecord<'_>) -> Result<()> {
         record.validate(self.header[12] == 1)?;
-        ensure!(record.index == self.records, "Replay record order changed");
+        ensure!(
+            record.index >= self.next_index,
+            "Replay record order changed"
+        );
         let cap = integer(&self.header, 24);
         ensure!(
             cap == 0 || self.records < cap,
@@ -252,6 +259,10 @@ impl ReplayWriter {
         self.stream.update(bytes);
         record.update_identity(&mut self.selected)?;
         self.records = next;
+        self.next_index = record
+            .index
+            .checked_add(1)
+            .context("Replay record index overflow")?;
         self.bases = bases;
         Ok(())
     }
@@ -387,6 +398,7 @@ impl ReplayStore {
         stream.update(self.header);
         let mut selected = selected_hash();
         let (mut offset, mut records, mut bases) = (HEADER as u64, 0u64, 0u64);
+        let mut next_index = 0u64;
         let end = integer(&self.footer, 24);
         {
             let mut file = self
@@ -460,7 +472,11 @@ impl ReplayStore {
                 source: std::str::from_utf8(&bytes[ranges[0].clone()])?,
                 fields: std::array::from_fn(|index| &bytes[ranges[index + 1].clone()]),
             };
-            ensure!(record.index == records, "Replay record order changed");
+            ensure!(record.index >= next_index, "Replay record order changed");
+            next_index = record
+                .index
+                .checked_add(1)
+                .context("Replay record index overflow")?;
             record.validate(self.paired())?;
             record.update_identity(&mut selected)?;
             records = records

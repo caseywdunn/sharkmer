@@ -105,7 +105,6 @@ fn rejected_order_preserves_the_previous_complete_prefix() {
     let budget = resources(IdentityWriter::reservation_bytes().unwrap());
     let mut writer = IdentityWriter::new(&budget).unwrap();
     let fields = [b"@id".as_slice(), b"NNAC", b"+", b"IIII"];
-    assert!(writer.record(1, Mate::Unpaired, "stdin", fields).is_err());
     writer.record(0, Mate::Unpaired, "stdin", fields).unwrap();
     assert!(writer.record(0, Mate::Unpaired, "stdin", fields).is_err());
     let mut expected = Sha256::new();
@@ -114,6 +113,24 @@ fn rejected_order_preserves_the_previous_complete_prefix() {
     let (digest, summary) = writer.finish().unwrap();
     assert_eq!(digest, <[u8; 32]>::from(expected.finalize()));
     assert_eq!(summary.selected_records, 1);
+}
+
+#[test]
+fn skipped_records_leave_index_gaps_in_the_digest() {
+    // Reads skipped for non-ACGTN characters keep their input positions (#214).
+    let budget = resources(IdentityWriter::reservation_bytes().unwrap());
+    let mut writer = IdentityWriter::new(&budget).unwrap();
+    let fields = [b"@id".as_slice(), b"ACGT", b"+", b"IIII"];
+    writer.record(0, Mate::R1, "stdin", fields).unwrap();
+    writer.record(3, Mate::R2, "stdin", fields).unwrap();
+    assert!(writer.record(2, Mate::R1, "stdin", fields).is_err());
+    let mut expected = Sha256::new();
+    expected.update(DOMAIN);
+    reference(&mut expected, 0, 1, "stdin", fields);
+    reference(&mut expected, 3, 2, "stdin", fields);
+    let (digest, summary) = writer.finish().unwrap();
+    assert_eq!(digest, <[u8; 32]>::from(expected.finalize()));
+    assert_eq!(summary.selected_records, 2);
 }
 
 #[test]

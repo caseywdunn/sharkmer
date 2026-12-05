@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Reads with characters other than uppercase ACGTN are skipped instead of
+  ending the run ([#214](https://github.com/caseywdunn/sharkmer/issues/214)).
+  One read with an IUPAC code (as in SRR8591194, 2 of 2,916,825 reads)
+  previously discarded the whole run. Skipped reads are never altered, add no
+  kmers, and do not count toward `n_reads_read` or `--max-reads`; mates of a
+  skipped read are kept. Stats report `n_reads_skipped_invalid` and
+  `invalid_character_counts`, and one warning is printed per run. The new
+  `--max-invalid-fraction` (default 0.01) fails the run when a larger fraction
+  of reads is skipped. Lowercase bases remain invalid. Read caches written with
+  `--max-reads` now count only accepted reads toward the limit. Output is
+  unchanged for inputs without such characters.
+
 ### Fixed
 
 - PCR no longer slows to hours when counting spills to disk

@@ -236,6 +236,11 @@ pub(crate) struct RunStats<'a> {
     pub(crate) chunks: usize,
     pub(crate) n_reads_read: u64,
     pub(crate) n_bases_read: u64,
+    /// Reads skipped for characters other than uppercase ACGTN (#214).
+    pub(crate) n_reads_skipped_invalid: u64,
+    /// Occurrences of each such character across skipped reads.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) invalid_character_counts: std::collections::BTreeMap<String, u64>,
     pub(crate) n_subreads_ingested: u64,
     pub(crate) n_bases_ingested: u64,
     pub(crate) n_kmers: u64,
