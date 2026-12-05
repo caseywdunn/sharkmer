@@ -160,6 +160,12 @@ impl Table {
                 .checked_mul(2)
                 .context("Count capacity overflow")?
         };
+        self.grow_to(capacity)
+    }
+
+    /// Reserve buckets for at least `capacity` entries in one allocation.
+    fn grow_to(&mut self, capacity: usize) -> Result<()> {
+        let capacity = capacity.max(14);
         let bound = Self::allocation_bound(capacity)?;
         let old_bytes = self.map.allocation_size();
         let peak = old_bytes
@@ -249,6 +255,34 @@ impl MemoryCountBuilder {
             max_lookup_batch,
         };
         table.grow()?;
+        Ok(Self { table })
+    }
+
+    /// Reserve one table for a known number of distinct keys, so that adding
+    /// them never resizes. Refuses with `ResourceExhausted` before allocating
+    /// when the table exceeds the budget's count-table allowance.
+    pub fn with_capacity(
+        k: KmerSize,
+        budget: Arc<ResourceBudget>,
+        max_lookup_batch: usize,
+        capacity: usize,
+    ) -> Result<Self> {
+        ensure!(
+            max_lookup_batch > 0,
+            "Count lookup batch reservation must be positive"
+        );
+        let table_budget_bytes = usize::try_from(budget.class_limit(MemoryClass::CountSlots))?;
+        let mut table = Table {
+            k,
+            map: CountMap::with_hasher(TableHasher::default()),
+            occurrences: 0,
+            table_budget_bytes,
+            budget,
+            table_reservation: None,
+            peak_table_bytes: 0,
+            max_lookup_batch,
+        };
+        table.grow_to(capacity)?;
         Ok(Self { table })
     }
 
@@ -398,6 +432,41 @@ mod tests {
     }
     fn key(bits: u64, k: usize) -> CanonicalKey {
         CanonicalKey::new(bits, KmerSize::new(k).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn exact_capacity_tables_fill_without_resizing_and_refuse_oversized_reservations() {
+        let k = KmerSize::new(19).unwrap();
+        let budget_with = |bytes: u64| {
+            let mut classes = [0; crate::kmer::budget::MEMORY_CLASSES];
+            classes[MemoryClass::CountSlots as usize] = bytes;
+            ResourceBudget::new(ResourceLimits {
+                memory_bytes: bytes,
+                process_overhead_bytes: 0,
+                class_bytes: classes,
+                temporary_disk_bytes: 0,
+                temporary_open_files: 128,
+            })
+            .unwrap()
+        };
+        let keys = 1000;
+        let mut builder =
+            MemoryCountBuilder::with_capacity(k, budget_with(1 << 20), 16, keys).unwrap();
+        let reserved = builder.table_bytes();
+        for bits in 0..keys as u64 {
+            builder.add(key(bits, 19), positive(bits + 2)).unwrap();
+        }
+        assert_eq!(builder.table_bytes(), reserved);
+        let store = builder.finalize([0; 32]);
+        assert_eq!(store.peak_table_bytes(), reserved);
+        assert_eq!(store.metadata().distinct_keys, keys as u64);
+        assert_eq!(store.lookup(key(7, 19)).unwrap(), Some(positive(9)));
+
+        let bound = Table::allocation_bound(keys).unwrap() as u64;
+        let refused = MemoryCountBuilder::with_capacity(k, budget_with(bound - 1), 16, keys)
+            .err()
+            .unwrap();
+        assert!(refused.downcast_ref::<ResourceExhausted>().is_some());
     }
 
     #[test]

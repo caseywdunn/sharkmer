@@ -126,6 +126,15 @@ pub(crate) struct StageTimings {
     pub(crate) pipeline_total_s: f64,
 }
 
+/// In-memory copy of the PCR-usable counts, made when counting spilled to disk.
+#[derive(Serialize)]
+pub(crate) struct PcrCountTableSummary {
+    pub(crate) minimum_count: u64,
+    pub(crate) distinct_keys: u64,
+    pub(crate) table_bytes: usize,
+    pub(crate) build_s: f64,
+}
+
 #[derive(Serialize)]
 pub(crate) struct InputSourceStats {
     pub(crate) kind: &'static str,
@@ -239,6 +248,8 @@ pub(crate) struct RunStats<'a> {
     pub(crate) count_store: Option<CountStoreSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) count_fingerprint: Option<CountFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pcr_count_table: Option<PcrCountTableSummary>,
     pub(crate) peak_memory_bytes: u64,
     pub(crate) stage_timings: StageTimings,
     pub(crate) pcr_panels: &'a [pcr::preconfigured::bounded::PanelIdentity],

@@ -33,6 +33,10 @@ bundle provides a rollback point. [Original source archives](https://github.com/
 The follow-ups below remain open. Select the scope and verification gates
 before starting implementation for this release.
 
+- [x] [#212](https://github.com/caseywdunn/sharkmer/issues/212) — Copy the
+  PCR-usable counts into memory when counting spills to disk; spilled lookups
+  made PCR take hours at high read depth.
+
 ## Later — Archive-scale follow-ups
 
 - [ ] [#199](https://github.com/caseywdunn/sharkmer/issues/199) — Evaluate how

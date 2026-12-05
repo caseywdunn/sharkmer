@@ -344,8 +344,21 @@ fn main() -> Result<()> {
 
     // Run in silico PCR
     let pcr_start = std::time::Instant::now();
+    let pcr_memory_table = if pcr_runs.is_empty() {
+        None
+    } else {
+        kmer_counts.pcr_memory_table(args.min_kmer_count)?
+    };
+    let (pcr_counts, pcr_count_table) = match pcr_memory_table {
+        Some((table, summary)) => (Some(table), Some(summary)),
+        None => (None, None),
+    };
+    let pcr_view = match &pcr_counts {
+        Some(table) => kmer::FilteredKmerCounts::from_memory(table, 0),
+        None => kmer_counts.filtered_view(0),
+    };
     let mut pcr_results = stats::run_pcr(
-        &kmer_counts.filtered_view(0),
+        &pcr_view,
         &pcr_runs,
         &sample,
         &directory,
@@ -358,6 +371,7 @@ fn main() -> Result<()> {
         graph_buffers.as_ref(),
         graph_node_limit.is_some(),
     )?;
+    drop(pcr_counts);
     let pcr_s = pcr_start.elapsed().as_secs_f64();
     let stats_mode = args.stats.unwrap_or(if args.diagnose_withheld_paths {
         stats::StatsMode::Full
@@ -431,6 +445,7 @@ fn main() -> Result<()> {
         n_singleton_kmers,
         count_table_capacity,
         count_store: kmer_counts.summary(result_budget)?,
+        pcr_count_table,
         count_fingerprint: if args.count_fingerprint {
             Some(kmer_counts.fingerprint(result_budget)?)
         } else {
