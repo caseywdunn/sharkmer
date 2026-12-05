@@ -408,7 +408,11 @@ fn exact_backend_failures_clean_resources_and_never_publish_partial_sequences() 
                     "Count-table memory reservation requires"
                 },
             ),
-            (invalid.as_slice(), vec![], "Invalid character"),
+            (
+                invalid.as_slice(),
+                vec!["--max-invalid-fraction", "0"],
+                "characters other than ACGTN",
+            ),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let output = run(
@@ -638,7 +642,11 @@ fn adaptive_failure_after_spill_cannot_publish_a_partial_input() {
                     vec!["--count-disk-budget-mib", "1"],
                     "Temporary disk space reservation requires",
                 ),
-                (invalid.as_slice(), vec![], "Invalid character"),
+                (
+                    invalid.as_slice(),
+                    vec!["--max-invalid-fraction", "0"],
+                    "characters other than ACGTN",
+                ),
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 fs::write(directory.path().join("foreign"), b"keep output").unwrap();
@@ -1074,10 +1082,12 @@ fn hybrid_transfers_worker_role_before_eof_then_spills_and_preserves_complete_pc
             "--count-owner-threshold-mib",
             "1",
             "--read-threading",
+            "--max-invalid-fraction",
+            "0",
         ],
     );
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("Invalid character"));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("characters other than ACGTN"));
     assert_eq!(
         fs::read(directory.path().join("foreign")).unwrap(),
         b"preserve"

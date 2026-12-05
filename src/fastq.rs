@@ -12,6 +12,16 @@ pub(crate) fn strip_line_ending(line: &[u8]) -> &[u8] {
         .map_or(line, |line| line.strip_suffix(b"\r").unwrap_or(line))
 }
 
+/// True when every sequence byte is uppercase A, C, G, T, or N, the alphabet
+/// kmer counting accepts. Reads with any other byte are skipped and counted
+/// rather than counted or altered (#214).
+#[inline]
+pub(crate) fn is_acgtn(sequence: &[u8]) -> bool {
+    sequence
+        .iter()
+        .all(|byte| matches!(byte, b'A' | b'C' | b'G' | b'T' | b'N'))
+}
+
 /// One reader owns one arena; returned fields borrow it until the next record.
 pub(crate) struct FastqReader<R> {
     reader: R,

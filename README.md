@@ -225,7 +225,19 @@ when uncertainty is emitted. With `--no-emit-uncertain`, it retains the original
 diagnostic limits and format. See
 [bounded withheld-path diagnostics](dev_docs/WITHHELD_PATH_DIAGNOSTICS.md).
 
-In stats, `n_reads_read` is the number of FASTQ records read.
+In stats, `n_reads_read` is the number of FASTQ records read and accepted for
+counting.
+Reads whose sequence holds a character other than uppercase `A`, `C`, `G`, `T`,
+or `N` (for example IUPAC ambiguity codes written by upstream processing, or
+lowercase soft-masked bases) are skipped: they are never altered, their kmers
+are not counted, and they do not count toward `n_reads_read` or `--max-reads`
+(with `--max-reads N`, sharkmer reads until N accepted reads). Stats report
+`n_reads_skipped_invalid` and, when any were skipped, `invalid_character_counts`
+(occurrences of each character in the skipped reads), and sharkmer prints one
+warning per run. If more than `--max-invalid-fraction` of the reads examined are
+skipped (default 0.01), sharkmer exits with an error, since widespread
+non-nucleotide characters suggest that the input is not nucleotide FASTQ or is
+corrupted.
 `n_subreads_ingested` is a legacy-named count of FASTQ records submitted to
 the kmer counter, not N-split segments; `N` breaks kmer windows within a
 record. `n_kmers` counts accepted kmer occurrences, not distinct kmer keys.

@@ -438,6 +438,8 @@ fn main() -> Result<()> {
         chunks: args.chunks,
         n_reads_read: state.n_reads_read,
         n_bases_read: state.n_bases_read,
+        n_reads_skipped_invalid: state.invalid_reads.n_reads,
+        invalid_character_counts: state.invalid_reads.counts(),
         n_subreads_ingested: n_reads_ingested,
         n_bases_ingested,
         n_kmers: n_kmers_ingested,

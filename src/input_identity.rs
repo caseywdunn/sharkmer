@@ -41,6 +41,8 @@ pub(crate) struct IdentityWriter {
     current: Vec<u8>,
     handle: Option<JoinHandle<Result<CompletedIdentity>>>,
     records: u64,
+    /// Smallest index the next record may have; skipped reads leave gaps (#214).
+    next_index: u64,
     framed_bytes: u64,
     failed: bool,
     // Drop closes channels and joins before any ownership charge is released.
@@ -100,6 +102,7 @@ impl IdentityWriter {
             current,
             handle: Some(handle),
             records: 0,
+            next_index: 0,
             framed_bytes: 0,
             failed: false,
             _pool: reservation,
@@ -154,7 +157,7 @@ impl IdentityWriter {
         ensure!(!self.failed, "Input identity producer previously failed");
         ensure!(self.work.is_some(), "Input identity queue is closed");
         ensure!(
-            index == self.records,
+            index >= self.next_index,
             "Input identity record index is out of order"
         );
         let next_records = self
@@ -200,6 +203,9 @@ impl IdentityWriter {
             return Err(self.worker_error(error));
         }
         self.records = next_records;
+        self.next_index = index
+            .checked_add(1)
+            .context("Input identity record index overflow")?;
         self.framed_bytes = next_bytes;
         Ok(())
     }
