@@ -1,6 +1,10 @@
 # Development plan: scalable, reliable sPCR
 
-**Release candidate: v4.2.0. Released baseline: [v4.1.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.1.0).**
+**Active version: 4.3.0-dev. Released baseline: [v4.2.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.2.0).**
+
+The [v4.2 release plan](https://github.com/caseywdunn/sharkmer/blob/v4.2.0/dev_docs/PLAN.md)
+records the spilled-count PCR fix, invalid-read handling, release checks,
+and approved campaign waivers.
 
 The [v4.1 release plan](https://github.com/caseywdunn/sharkmer/blob/v4.1.0/dev_docs/PLAN.md)
 records the archive-scale sPCR changes, checks, and release scope. The
@@ -28,26 +32,9 @@ The companion holds the original sources for all eight tags. Bioconda 4.0.0
 build 1 uses the verified checksum-pinned release asset. The pre-rewrite Git
 bundle provides a rollback point. [Original source archives](https://github.com/caseywdunn/sharkmer-benchmarks/releases/tag/original-sources-2026-11) · [Bioconda recipe](https://github.com/bioconda/bioconda-recipes/pull/72053)
 
-## v4.2
+## v4.3
 
-- [x] Copy PCR-usable k-mer counts into memory when counting spills to disk
-  and the copy fits the count-table budget. The targeted tests preserved
-  products with both in-memory copying and disk fallback. [PR #213](https://github.com/caseywdunn/sharkmer/pull/213)
-- [x] Skip and report reads with invalid bases. The affected archive
-  sample produced identical FASTA after its two invalid reads were removed.
-  [PR #215](https://github.com/caseywdunn/sharkmer/pull/215)
-
-### v4.2.0 GitHub release gate
-
-- **Met 2026-12-05.** The pre-release tree at `871e0d1` passed the full
-  offline release suite on Bouchet with both counting backends. Four saved
-  inputs matched v4.1.0's selected-read digests, count fingerprints, and
-  all 154 FASTA records in compact and full stats modes.
-  [Linux and macOS CI](https://github.com/caseywdunn/sharkmer/actions/runs/47598188909)
-- **Waived by the user for v4.2.0 on 2026-12-05.** Full regression
-  benchmarks and biological panel validation campaigns. The release check
-  includes the reference audit and panel schema, export, and loader checks.
-- **Approved by the user on 2026-12-05.** Publish v4.2.0 on GitHub.
+Select the next release scope and verification gates from the follow-ups below.
 
 ## Later — Archive-scale follow-ups
 
