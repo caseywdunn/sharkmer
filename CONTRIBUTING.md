@@ -61,8 +61,9 @@ setup is needed — `cargo test` handles it automatically.
 2. Do the work, ensure it passes quality gates
 3. Push the issue branch and open a pull request into `dev`; merge after CI passes
 4. Delete the issue branch
-5. When ready to release, follow the release ritual below, including updating
-   the existing `vN` maintenance branch or creating it for a new major version
+5. When the user approves a GitHub release, follow the
+   [GitHub release procedure](#github-release), including its maintenance
+   branch and return-to-dev steps
 
 Always merge and push completed issue branches to `dev` before starting the
 next issue. This keeps `dev` up to date and avoids dependency tangles when
@@ -94,7 +95,13 @@ Keep the vendored directory in Git/source builds and preserve its license and
 origin files. Its patch and audit are described in
 [HTTP workspace](dev_docs/HTTP_WORKSPACE.md).
 
-## Releasing
+## GitHub release
+
+Get explicit user approval before publishing the selected version on GitHub.
+The approval covers the release tag, source archive, checksum, and the branch
+updates below. Bioconda publication has a
+[separate approval and procedure](#bioconda-release). The user can choose which
+published GitHub versions to distribute through Bioconda.
 
 These steps assume all work is complete on `dev`, quality gates pass, and
 regression benchmarks have been run.
@@ -161,8 +168,8 @@ or documentation is out of sync. Fix the discrepancy before proceeding.
 
 ### 4. Check readiness and prepare the release
 
-Confirm readiness gates in `dev_docs/PLAN.md` are met or explicitly waived;
-complete the final packaging/publication gate through the steps below.
+Confirm that readiness gates in `dev_docs/PLAN.md` are met or explicitly
+waived.
 Activate the benchmark environment (which supplies Python, PyYAML, jsonschema,
 and BLAST+) and use a Rust toolchain with rustfmt and Clippy. Run the same
 release check used by CI on pull requests into `master`:
@@ -176,11 +183,11 @@ release check used by CI on pull requests into `master`:
 The check runs formatting, Clippy and Rust tests with both backends, the full
 Python suite, the offline reference audit, all built-in panels and the
 reference example (schemas, exports, and loader dry runs), and the pinned
-known-answer CLI fixture. It checks Cargo/lockfile/changelog agreement and,
-for release versions, the recipe version. It does not run the biological
-campaigns in steps 1–3. Use `--offline` when Cargo dependencies are cached;
-`--only` selects individual gates for diagnosis. Run the full check in a Slurm
-allocation on the cluster, not in the coding-agent allocation.
+known-answer CLI fixture. It checks Cargo, lockfile, and changelog agreement.
+Run the biological campaigns separately as described in steps 1–3. Use
+`--offline` when Cargo dependencies are cached and `--only` to select
+individual gates for diagnosis. On the cluster, run the full check in a Slurm
+allocation.
 
 Prepare a release branch from the checked `dev` (the examples use v3.2.0):
 
@@ -189,9 +196,7 @@ Prepare a release branch from the checked `dev` (the examples use v3.2.0):
 
 Set the package version in `Cargo.toml` and `Cargo.lock` to `${VERSION}` without
 `-dev`. Rename the changelog's `[Unreleased]` heading to
-`[3.2.0] - YYYY-MM-DD` with the actual release date. Set `meta.yaml` to the same
-version, set its URL to the source asset attached to the release, and use
-`PLACEHOLDER` for the checksum until the asset exists.
+`[${VERSION}] - YYYY-MM-DD` with the actual release date.
 Run `scripts/release-check` again, then commit these changes. Save the release
 changelog section for the pull requests and GitHub release:
 
@@ -203,15 +208,13 @@ changelog section for the pull requests and GitHub release:
 
 ### 5. Merge the release into master
 
-Open the release pull request from `dev`. After CI passes and release is
-authorized, merge with a merge commit so the development history is preserved:
+Open the release pull request from `dev`. After CI passes and the user
+approves this version for GitHub, merge with a merge commit to preserve the
+development history:
 
     gh pr create --base master --head dev --title "Release ${VERSION}" --body-file /tmp/sharkmer-release-notes.md
     gh pr checks dev --watch
     gh pr merge dev --merge
-
-The user already authorized the v3.2 release ritual; that decision is recorded
-in the retained release assessment linked above.
 
 ### 6. Tag the exact released commit
 
@@ -221,8 +224,7 @@ in the retained release assessment linked above.
 
 ### 7. Create the GitHub release
 
-Attach a source archive from the tagged tree and its SHA-256 checksum. The
-attached asset gives Bioconda a stable source URL.
+Attach a source archive from the tagged tree and its SHA-256 checksum.
 
     release_assets=$(mktemp -d)
     source_asset="sharkmer-${VERSION}.tar.gz"
@@ -245,19 +247,7 @@ new `vN` branch from the tag only when releasing a new major version that has
 no maintenance branch. A failed fast-forward requires investigating the branch
 history; do not recreate or force-push the existing branch.
 
-### 9. Finalize the bioconda recipe
-
-Download the exact URL used by `meta.yaml`. Hash the saved archive only after
-the HTTP request succeeds:
-
-    curl --fail --location --output "/tmp/sharkmer-${VERSION}.tar.gz" "https://github.com/caseywdunn/sharkmer/releases/download/v${VERSION}/sharkmer-${VERSION}.tar.gz" &&
-        sha256sum "/tmp/sharkmer-${VERSION}.tar.gz"
-
-Replace `PLACEHOLDER` in `meta.yaml` with this checksum on the post-release
-branch below. Test and submit the recipe through the Bioconda workflow below;
-record the package pull request and build outcome with the release evidence.
-
-### 10. Resume development and verify ancestry
+### 9. Resume development and verify ancestry
 
 Start from `origin/master` so the next development branch carries the actual
 release merge commit:
@@ -265,22 +255,21 @@ release merge commit:
     git fetch origin
     git switch -c "post-release-${VERSION}" origin/master
 
-For v3.2, set the package version in `Cargo.toml` and `Cargo.lock` to
-`4.0.0-dev`, add an empty `[Unreleased]` changelog section, and prune the released
-section from `dev_docs/PLAN.md` while preserving its evidence and deferred work.
-Keep the recipe at `3.2.0` and insert the checksum from step 9. Run
+Set the next development version in `Cargo.toml` and `Cargo.lock`, add an
+empty `[Unreleased]` changelog section, and prune the released section from
+`dev_docs/PLAN.md` while preserving its evidence and deferred work. Run
 `scripts/release-check`, commit, and return these changes to `dev` through a PR:
 
     git push -u origin "post-release-${VERSION}"
-    gh pr create --base dev --head "post-release-${VERSION}" --title "Start development after ${VERSION}" --body "Preserve release ancestry, start 4.0.0-dev, and finalize the released source checksum."
+    gh pr create --base dev --head "post-release-${VERSION}" --title "Start development after ${VERSION}" --body "Preserve release ancestry and start the next development version."
     gh pr checks "post-release-${VERSION}" --watch
     gh pr merge "post-release-${VERSION}" --merge
     git fetch origin
     git merge-base --is-ancestor "v${VERSION}" origin/dev
     gh run list --workflow tag-check.yml --branch "v${VERSION}"
 
-The ancestry check must succeed. Verify that the tag workflow passed; it
-requires the tag, Cargo versions, recipe version, and dated changelog to agree.
+The ancestry check must succeed. Verify that the tag workflow passed. It
+requires the tag, Cargo versions, and dated changelog to agree.
 
 ## Regression benchmarks
 
@@ -329,18 +318,43 @@ input reaches it; four calibration inputs exhaust earlier. The download streams
 and truncates early, so it does not fetch full runs. Configuration (samples,
 panels, read counts) is in `benchmarks/benchmark.yaml`.
 
-## Bioconda recipe
+## Bioconda release
 
-Bioconda release follows their [contribution workflow](https://bioconda.github.io/contributor/index.html).
+Start only after the user explicitly approves a specific version for
+Bioconda and that version is published on GitHub. The chosen tag may be
+older than the latest GitHub release. Update the recipe as part of this
+task. Follow the [Bioconda contribution workflow](https://bioconda.github.io/contributor/index.html).
 
-The bioconda recipe files are at the repo root (`meta.yaml` and `build.sh`). These are the source of truth and are copied to the [bioconda-recipes](https://github.com/bioconda/bioconda-recipes) repository for releases.
+The recipe files at the repo root (`meta.yaml` and `build.sh`) are the source
+of truth. Make recipe changes in a separate pull request into Sharkmer
+`dev`. Copy the recipe to a
+[bioconda-recipes](https://github.com/bioconda/bioconda-recipes) checkout for
+testing and submission.
+
+Download the archive and its checksum from the approved GitHub release.
+Continue only after verification succeeds. Replace the example version below
+with the one approved for Bioconda.
+
+    VERSION=4.1.0
+    release_assets=$(mktemp -d)
+    source_asset="sharkmer-${VERSION}.tar.gz"
+    release_url="https://github.com/caseywdunn/sharkmer/releases/download/v${VERSION}"
+    curl --fail --location --output "${release_assets}/${source_asset}" "${release_url}/${source_asset}" &&
+        curl --fail --location --output "${release_assets}/${source_asset}.sha256" "${release_url}/${source_asset}.sha256" &&
+        (cd "${release_assets}" && sha256sum --check "${source_asset}.sha256")
+
+Set the version, source URL, and verified SHA-256 in `meta.yaml`. Set the
+build number to zero for a new version.
 
 Before submitting a pull request, test the recipe locally with:
 
     # first time only
-    conda create -n bioconda-test -c conda-forge -c bioconda bioconda-utils 
+    conda create -n bioconda-test -c conda-forge -c bioconda bioconda-utils
 
     # each test
     conda activate bioconda-test
     cd bioconda-recipes
     conda build recipes/sharkmer -c conda-forge -c bioconda
+
+Submit the tested recipe for Bioconda review. Record its pull request and
+build outcome separately from the GitHub release.
