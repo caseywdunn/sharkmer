@@ -1,6 +1,6 @@
 # Development plan: scalable, reliable sPCR
 
-**Active version: 4.2.0-dev. Released baseline: [v4.1.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.1.0).**
+**Release candidate: v4.2.0. Released baseline: [v4.1.0](https://github.com/caseywdunn/sharkmer/releases/tag/v4.1.0).**
 
 The [v4.1 release plan](https://github.com/caseywdunn/sharkmer/blob/v4.1.0/dev_docs/PLAN.md)
 records the archive-scale sPCR changes, checks, and release scope. The
@@ -30,12 +30,24 @@ bundle provides a rollback point. [Original source archives](https://github.com/
 
 ## v4.2
 
-The follow-ups below remain open. Select the scope and verification gates
-before starting implementation for this release.
+- [x] Copy PCR-usable k-mer counts into memory when counting spills to disk
+  and the copy fits the count-table budget. The targeted tests preserved
+  products with both in-memory copying and disk fallback. [PR #213](https://github.com/caseywdunn/sharkmer/pull/213)
+- [x] Skip and report reads with invalid bases. The affected archive
+  sample produced identical FASTA after its two invalid reads were removed.
+  [PR #215](https://github.com/caseywdunn/sharkmer/pull/215)
 
-- [x] [#212](https://github.com/caseywdunn/sharkmer/issues/212) — Copy the
-  PCR-usable counts into memory when counting spills to disk; spilled lookups
-  made PCR take hours at high read depth.
+### v4.2.0 GitHub release gate
+
+- **Met 2026-12-05.** The pre-release tree at `871e0d1` passed the full
+  offline release suite on Bouchet with both counting backends. Four saved
+  inputs matched v4.1.0's selected-read digests, count fingerprints, and
+  all 154 FASTA records in compact and full stats modes.
+  [Linux and macOS CI](https://github.com/caseywdunn/sharkmer/actions/runs/47598188909)
+- **Waived by the user for v4.2.0 on 2026-12-05.** Full regression
+  benchmarks and biological panel validation campaigns. The release check
+  includes the reference audit and panel schema, export, and loader checks.
+- **Approved by the user on 2026-12-05.** Publish v4.2.0 on GitHub.
 
 ## Later — Archive-scale follow-ups
 
