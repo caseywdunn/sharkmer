@@ -310,9 +310,16 @@ pub(crate) struct Args {
     #[arg(short = 't', long, default_value_t = 1, help_heading = "General")]
     pub(crate) threads: usize,
 
-    /// Maximum number of reads to process (default: all)
+    /// Maximum number of reads to process (default: all). Reads skipped for
+    /// characters other than ACGTN do not count toward it.
     #[arg(short = 'm', long, help_heading = "General")]
     pub(crate) max_reads: Option<u64>,
+
+    /// Reads whose sequence holds a character other than uppercase ACGTN
+    /// (e.g. IUPAC codes) are skipped, never altered, and reported in stats.
+    /// Fail if more than this fraction of reads is skipped.
+    #[arg(long, default_value_t = 0.01, help_heading = "General")]
+    pub(crate) max_invalid_fraction: f64,
 
     /// Minimum kmer count for sPCR (filters low-count kmers before PCR)
     #[arg(long, default_value_t = 2, help_heading = "General")]
@@ -920,6 +927,10 @@ pub(crate) fn validate_args(args: &Args, pcr_runs: &[pcr::PCRParams]) -> Result<
     ensure!(
         !args.paired || args.max_reads != Some(u64::MAX),
         "Paired --max-reads cannot be rounded above u64::MAX"
+    );
+    ensure!(
+        (0.0..=1.0).contains(&args.max_invalid_fraction),
+        "--max-invalid-fraction must be between 0 and 1"
     );
     ensure!(
         args.histo_max <= 1_000_000,

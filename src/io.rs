@@ -2,7 +2,8 @@ use crate::input_identity::{IdentityWorkerSummary, IdentityWriter, SelectedDiges
 use crate::kmer::adaptive::{AdaptiveCountBuilder, AdaptiveStore};
 use crate::kmer::budget::collections::BudgetVec;
 use crate::kmer::budget::{
-    DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceLimits,
+    DiskPeak, MemoryClass, MemoryPeak, MemoryReservation, ResourceBudget, ResourceExhausted,
+    ResourceLimits,
 };
 use crate::kmer::external::{ExternalCountBuilder, ExternalMetrics};
 use crate::kmer::identity::{CanonicalKey, KmerSize, visit_canonical_windows};
@@ -216,13 +217,109 @@ fn validate_fastq_record(
     Ok(())
 }
 
+/// Reads skipped because their sequence holds a byte other than uppercase
+/// ACGTN (#214). Skipped reads are never altered, counted as kmers, or counted
+/// toward `n_reads_read` or `--max-reads`.
+#[derive(Clone)]
+pub(crate) struct InvalidReads {
+    pub(crate) n_reads: u64,
+    /// Occurrences of each invalid byte across all skipped reads.
+    bytes: [u64; 256],
+}
+
+impl Default for InvalidReads {
+    fn default() -> Self {
+        Self {
+            n_reads: 0,
+            bytes: [0; 256],
+        }
+    }
+}
+
+impl InvalidReads {
+    fn observe(&mut self, sequence: &[u8]) {
+        self.n_reads = self.n_reads.saturating_add(1);
+        for &byte in sequence {
+            if !matches!(byte, b'A' | b'C' | b'G' | b'T' | b'N') {
+                self.bytes[usize::from(byte)] = self.bytes[usize::from(byte)].saturating_add(1);
+            }
+        }
+    }
+
+    /// Invalid bytes and their occurrence counts, keyed by the character for
+    /// printable ASCII and by `0xNN` otherwise, in byte order.
+    pub(crate) fn counts(&self) -> std::collections::BTreeMap<String, u64> {
+        (0..=255u8)
+            .filter(|&byte| self.bytes[usize::from(byte)] > 0)
+            .map(|byte| {
+                let key = if byte.is_ascii_graphic() {
+                    (byte as char).to_string()
+                } else {
+                    format!("0x{byte:02X}")
+                };
+                (key, self.bytes[usize::from(byte)])
+            })
+            .collect()
+    }
+
+    /// Fraction of examined reads that were skipped.
+    fn fraction(&self, accepted: u64) -> f64 {
+        let total = self.n_reads.saturating_add(accepted);
+        if total == 0 {
+            0.0
+        } else {
+            self.n_reads as f64 / total as f64
+        }
+    }
+
+    /// Warn once for the run and fail when skipped reads exceed the allowed
+    /// fraction, so widespread bad input still stops the run.
+    fn report(&self, accepted: u64, max_fraction: f64) -> Result<()> {
+        if self.n_reads == 0 {
+            return Ok(());
+        }
+        let total = self.n_reads.saturating_add(accepted);
+        let characters = self
+            .counts()
+            .iter()
+            .map(|(character, count)| format!("{character}:{count}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let fraction = self.fraction(accepted);
+        ensure!(
+            fraction <= max_fraction,
+            "{} of {} reads ({:.4}%) contain characters other than ACGTN ({}), more than \
+             --max-invalid-fraction {}. The input may not be nucleotide FASTQ, or it may be \
+             corrupted or wrongly decoded.",
+            format_count(self.n_reads),
+            format_count(total),
+            fraction * 100.0,
+            characters,
+            max_fraction,
+        );
+        warn!(
+            "Skipped {} of {} reads with characters other than ACGTN ({})",
+            format_count(self.n_reads),
+            format_count(total),
+            characters,
+        );
+        Ok(())
+    }
+}
+
 /// Mutable state for FASTQ reading, shared across multiple input sources.
 pub(crate) struct FastqReadState {
     pub(crate) chunks: Vec<kmer::Chunk>,
     pub(crate) chunk_index: usize,
     pub(crate) seqs: Vec<String>,
+    /// Records accepted for counting; the `--max-reads` budget.
     pub(crate) n_reads_read: u64,
     pub(crate) n_bases_read: u64,
+    /// Records consumed, accepted or skipped. A record's position in the input
+    /// is its selected-record index, so skipped reads leave gaps and mates keep
+    /// `index / 2` fragments. Equal to `n_reads_read` when nothing is skipped.
+    n_records_read: u64,
+    pub(crate) invalid_reads: InvalidReads,
     pub(crate) read_provenance: ReadProvenance,
     direct: Option<DirectCounter>,
 }
@@ -747,6 +844,84 @@ impl FinalCounts {
         }
     }
 
+    /// Copy the counts that PCR can use (count >= `minimum`) into one
+    /// in-memory table when the finalized counts spilled to disk.
+    ///
+    /// Graph extension looks up k-mers at random. On a spilled store each
+    /// lookup is a binary search over checksummed disk pages behind one lock
+    /// shared by all targets, so deep runs spent hours in PCR (#212). Most
+    /// spilled k-mers are singletons, so the PCR-usable subset is much
+    /// smaller than the store. The table is sized once, within the count-table
+    /// allowance that the spilled counter no longer uses. Returns `None` when
+    /// the counts are already in memory or the copy would not fit; PCR then
+    /// reads the disk store as before. Lookups give the same counts either way.
+    pub(crate) fn pcr_memory_table(
+        &self,
+        minimum: u32,
+    ) -> Result<Option<(MemoryCountStore, crate::stats::PcrCountTableSummary)>> {
+        let Self::Exact {
+            store, run_budget, ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let spilled = match store {
+            ExactStore::Disk { .. } => true,
+            ExactStore::AdaptiveSharded { store, .. } => store.metrics().disk_shards > 0,
+            _ => false,
+        };
+        if !spilled {
+            return Ok(None);
+        }
+        let start = std::time::Instant::now();
+        let minimum = NonZeroU64::new(u64::from(minimum)).unwrap_or(NonZeroU64::MIN);
+        let source = store.as_store();
+        let metadata = source.metadata();
+        let mut keys = 0usize;
+        source.visit(&mut |_, count| {
+            keys += usize::from(count >= minimum);
+            Ok(())
+        })?;
+        let mut builder = match MemoryCountBuilder::with_capacity(
+            metadata.k,
+            Arc::clone(run_budget),
+            metadata.max_lookup_batch,
+            keys,
+        ) {
+            Ok(builder) => builder,
+            Err(error) if error.downcast_ref::<ResourceExhausted>().is_some() => {
+                info!(
+                    "Counts with count >= {} ({} k-mers) do not fit in memory; PCR reads counts from disk",
+                    minimum,
+                    format_count(keys as u64)
+                );
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        source.visit(&mut |key, count| {
+            if count >= minimum {
+                builder.add(key, count)?;
+            }
+            Ok(())
+        })?;
+        let table = builder.finalize(metadata.selected_input_sha256);
+        let summary = crate::stats::PcrCountTableSummary {
+            minimum_count: minimum.get(),
+            distinct_keys: table.metadata().distinct_keys,
+            table_bytes: table.table_bytes(),
+            build_s: start.elapsed().as_secs_f64(),
+        };
+        info!(
+            "Copied {} k-mers with count >= {} from disk to memory for PCR ({}, {})",
+            format_count(summary.distinct_keys),
+            minimum,
+            format_bytes(summary.table_bytes as u64),
+            format_duration(start.elapsed())
+        );
+        Ok(Some((table, summary)))
+    }
+
     /// Borrow an assembly view without copying global counts.
     pub(crate) fn filtered_view(&self, minimum: u32) -> kmer::FilteredKmerCounts<'_> {
         match self {
@@ -1044,7 +1219,12 @@ fn read_fastq<R: BufRead>(
     let mut header = LegacyFastqHeader::default();
     let n_chunks = state.chunks.len();
 
-    while !read_one_fastq_record(&mut reader, &mut header, state, validate_every, source_name)? {
+    loop {
+        match read_one_fastq_record(&mut reader, &mut header, state, validate_every, source_name)? {
+            LegacyRecord::Eof => break,
+            LegacyRecord::Skipped => continue,
+            LegacyRecord::Accepted => {}
+        }
         // If we have read enough reads, ingest them into current chunk
         if state.n_reads_read % N_READS_PER_BATCH == 0 {
             drain_batch(state, n_chunks)?;
@@ -1076,8 +1256,8 @@ fn ingest_direct_record(
     mate: Mate,
     header_format: &mut Option<HeaderFormat>,
 ) -> Result<()> {
-    let should_validate =
-        state.n_reads_read == 0 || (validate_every > 0 && state.n_reads_read % validate_every == 0);
+    let index = state.n_records_read;
+    let should_validate = index == 0 || (validate_every > 0 && index % validate_every == 0);
     if should_validate {
         validate_fastq_record(
             fields[0],
@@ -1085,8 +1265,16 @@ fn ingest_direct_record(
             std::str::from_utf8(fields[2])?,
             std::str::from_utf8(fields[3])?,
             fields[1].len(),
-            state.n_reads_read,
+            index,
         )?;
+    }
+    state.n_records_read = index
+        .checked_add(1)
+        .context("FASTQ record count overflow")?;
+    if !crate::fastq::is_acgtn(fields[1]) {
+        // Skipped before any kmer, identity, replay, or provenance update.
+        state.invalid_reads.observe(fields[1]);
+        return Ok(());
     }
     let records = state
         .n_reads_read
@@ -1100,7 +1288,7 @@ fn ingest_direct_record(
         .direct
         .as_mut()
         .context("Missing direct counter")?
-        .ingest(fields, source, state.n_reads_read, mate)?;
+        .ingest(fields, source, index, mate)?;
     state.read_provenance.observe(header_format, fields[0]);
     state.n_reads_read = records;
     state.n_bases_read = bases;
@@ -1255,6 +1443,8 @@ pub(crate) fn ingest_reads(
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        n_records_read: 0,
+        invalid_reads: InvalidReads::default(),
         read_provenance: ReadProvenance::new(provenance_budget.as_ref(), !args.no_read_provenance),
         direct,
     };
@@ -1471,6 +1661,9 @@ pub(crate) fn ingest_reads(
     }
 
     progress.finish_and_clear();
+    state
+        .invalid_reads
+        .report(state.n_reads_read, args.max_invalid_fraction)?;
 
     // Ingest any remaining sequences
     let n_chunks = state.chunks.len();
@@ -1620,14 +1813,14 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
 
     loop {
         // Read one record from R1
-        let r1_done = read_one_fastq_record(
+        let r1 = read_one_fastq_record(
             &mut reader1,
             &mut header1,
             state,
             validate_every,
             source1_name,
         )?;
-        if r1_done {
+        if r1 == LegacyRecord::Eof {
             // R1 exhausted. Verify R2 is also at EOF so we don't silently drop
             // unmatched R2 records (truncated R1, mismatched inputs).
             let r2_extra = read_one_fastq_record(
@@ -1636,15 +1829,16 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
                 state,
                 validate_every,
                 source2_name,
-            )?;
-            mismatch_exit = !r2_extra;
-            if !r2_extra {
+            )? != LegacyRecord::Eof;
+            mismatch_exit = r2_extra;
+            if r2_extra {
                 r2_records += 1;
             }
             break;
         }
         r1_records += 1;
-        if state.n_reads_read % N_READS_PER_BATCH == 0 {
+        // A skipped mate leaves batching and the read budget unchanged.
+        if r1 == LegacyRecord::Accepted && state.n_reads_read % N_READS_PER_BATCH == 0 {
             drain_batch(state, n_chunks)?;
             progress.set_position(state.n_reads_read);
         }
@@ -1654,20 +1848,20 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
         }
 
         // Read one record from R2
-        let r2_done = read_one_fastq_record(
+        let r2 = read_one_fastq_record(
             &mut reader2,
             &mut header2,
             state,
             validate_every,
             source2_name,
         )?;
-        if r2_done {
+        if r2 == LegacyRecord::Eof {
             // R2 ended mid-pair: R1 already consumed one more record than R2.
             mismatch_exit = true;
             break;
         }
         r2_records += 1;
-        if state.n_reads_read % N_READS_PER_BATCH == 0 {
+        if r2 == LegacyRecord::Accepted && state.n_reads_read % N_READS_PER_BATCH == 0 {
             drain_batch(state, n_chunks)?;
             progress.set_position(state.n_reads_read);
         }
@@ -1688,28 +1882,37 @@ fn read_fastq_paired<R1: BufRead, R2: BufRead>(
     Ok(false)
 }
 
+/// Outcome of reading one legacy record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegacyRecord {
+    Eof,
+    Accepted,
+    /// Read but not counted: the sequence holds a non-ACGTN byte (#214).
+    Skipped,
+}
+
 #[derive(Default)]
 struct LegacyFastqHeader {
     bytes: Vec<u8>,
     format: Option<HeaderFormat>,
 }
 
-/// Read an accepted legacy record, preserving its original read-name bytes.
-/// Returns true at EOF.
+/// Read one legacy record, preserving its original read-name bytes, and accept
+/// it for counting unless its sequence holds a non-ACGTN byte.
 fn read_one_fastq_record<R: BufRead>(
     reader: &mut R,
     input: &mut LegacyFastqHeader,
     state: &mut FastqReadState,
     validate_every: u64,
     source_name: &str,
-) -> Result<bool> {
+) -> Result<LegacyRecord> {
     input.bytes.clear();
     if reader
         .read_until(b'\n', &mut input.bytes)
         .map_err(|e| stream_io_error("header", &e, source_name, state.n_reads_read))?
         == 0
     {
-        return Ok(true);
+        return Ok(LegacyRecord::Eof);
     }
     let header = crate::fastq::strip_line_ending(&input.bytes);
     let mut lines = reader.lines();
@@ -1747,8 +1950,8 @@ fn read_one_fastq_record<R: BufRead>(
         ),
     };
 
-    let should_validate =
-        state.n_reads_read == 0 || (validate_every > 0 && state.n_reads_read % validate_every == 0);
+    let index = state.n_records_read;
+    let should_validate = index == 0 || (validate_every > 0 && index % validate_every == 0);
     if should_validate {
         validate_fastq_record(
             header,
@@ -1756,8 +1959,13 @@ fn read_one_fastq_record<R: BufRead>(
             &separator,
             &quality,
             sequence.len(),
-            state.n_reads_read,
+            index,
         )?;
+    }
+    state.n_records_read += 1;
+    if !crate::fastq::is_acgtn(sequence.as_bytes()) {
+        state.invalid_reads.observe(sequence.as_bytes());
+        return Ok(LegacyRecord::Skipped);
     }
 
     state.read_provenance.observe(&mut input.format, header);
@@ -1765,7 +1973,7 @@ fn read_one_fastq_record<R: BufRead>(
     state.seqs.push(sequence);
     state.n_reads_read += 1;
 
-    Ok(false) // not EOF
+    Ok(LegacyRecord::Accepted)
 }
 
 /// Re-read FASTQ sequences for Pass 2 (read threading).
@@ -1837,7 +2045,10 @@ pub(crate) fn reread_sequences(
     };
 
     let mut records: Vec<ReadRecord> = Vec::new();
+    // As in Pass 1: `index` is the input position (skipped reads leave gaps,
+    // so mates keep `index / 2` fragments) and `accepted` meets the read cap.
     let mut index: u64 = 0;
+    let mut accepted: u64 = 0;
 
     if plan.paired && files.len() == 2 {
         // Paired-end: alternate R1 and R2. Track per-side record counts
@@ -1858,11 +2069,14 @@ pub(crate) fn reread_sequences(
             // Read R1
             match read_sequence_only(&mut reader1)? {
                 Some(seq) => {
-                    records.push(ReadRecord {
-                        sequence: seq,
-                        index,
-                        mate: Mate::R1,
-                    });
+                    if crate::fastq::is_acgtn(seq.as_bytes()) {
+                        records.push(ReadRecord {
+                            sequence: seq,
+                            index,
+                            mate: Mate::R1,
+                        });
+                        accepted += 1;
+                    }
                     index += 1;
                     r1_records += 1;
                 }
@@ -1877,8 +2091,8 @@ pub(crate) fn reread_sequences(
                     break 'outer;
                 }
             }
-            progress.set_position(index);
-            if plan.max_reads > 0 && index >= plan.max_reads {
+            progress.set_position(accepted);
+            if plan.max_reads > 0 && accepted >= plan.max_reads {
                 mismatch_exit = false;
                 break;
             }
@@ -1886,11 +2100,14 @@ pub(crate) fn reread_sequences(
             // Read R2
             match read_sequence_only(&mut reader2)? {
                 Some(seq) => {
-                    records.push(ReadRecord {
-                        sequence: seq,
-                        index,
-                        mate: Mate::R2,
-                    });
+                    if crate::fastq::is_acgtn(seq.as_bytes()) {
+                        records.push(ReadRecord {
+                            sequence: seq,
+                            index,
+                            mate: Mate::R2,
+                        });
+                        accepted += 1;
+                    }
                     index += 1;
                     r2_records += 1;
                 }
@@ -1900,8 +2117,8 @@ pub(crate) fn reread_sequences(
                     break 'outer;
                 }
             }
-            progress.set_position(index);
-            if plan.max_reads > 0 && index >= plan.max_reads {
+            progress.set_position(accepted);
+            if plan.max_reads > 0 && accepted >= plan.max_reads {
                 mismatch_exit = false;
                 break;
             }
@@ -1920,20 +2137,24 @@ pub(crate) fn reread_sequences(
             let mut reader = open_fastq_reader(file_path)?;
 
             while let Some(seq) = read_sequence_only(&mut reader)? {
+                index += 1;
+                if !crate::fastq::is_acgtn(seq.as_bytes()) {
+                    continue;
+                }
                 records.push(ReadRecord {
                     sequence: seq,
-                    index,
+                    index: index - 1,
                     mate: Mate::Unpaired,
                 });
-                index += 1;
-                if index % 10_000 == 0 {
-                    progress.set_position(index);
+                accepted += 1;
+                if accepted % 10_000 == 0 {
+                    progress.set_position(accepted);
                 }
-                if plan.max_reads > 0 && index >= plan.max_reads {
+                if plan.max_reads > 0 && accepted >= plan.max_reads {
                     break;
                 }
             }
-            if plan.max_reads > 0 && index >= plan.max_reads {
+            if plan.max_reads > 0 && accepted >= plan.max_reads {
                 break;
             }
         }
@@ -1942,7 +2163,7 @@ pub(crate) fn reread_sequences(
     progress.finish_and_clear();
     info!(
         "Pass 2: collected {} reads for threading in {}",
-        format_count(index),
+        format_count(accepted),
         format_duration(start.elapsed())
     );
 
@@ -2266,6 +2487,8 @@ mod tests {
             seqs: Vec::new(),
             n_reads_read: 0,
             n_bases_read: 0,
+            n_records_read: 0,
+            invalid_reads: InvalidReads::default(),
             read_provenance: ReadProvenance::new(None, true),
             direct: None,
         }

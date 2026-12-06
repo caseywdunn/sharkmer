@@ -45,6 +45,14 @@ Start with [the developer index](dev_docs/README.md),
 Use [CONTRIBUTING.md](CONTRIBUTING.md) for builds, checks, and releases.
 Historical protocols and results preserve their dated evidence scope.
 
+## Release approval
+
+Get explicit user approval for each release channel and version. Follow the
+[GitHub release procedure](CONTRIBUTING.md#github-release) for source releases.
+Start the [Bioconda release procedure](CONTRIBUTING.md#bioconda-release)
+once the selected GitHub release is published and the user has separately
+approved that version for Bioconda.
+
 ## Sequence annotations
 
 Follow [semantic conventions for sequence annotations](dev_docs/SEQUENCE_ANNOTATIONS.md)

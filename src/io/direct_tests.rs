@@ -9,6 +9,8 @@ fn state() -> FastqReadState {
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        n_records_read: 0,
+        invalid_reads: InvalidReads::default(),
         read_provenance: ReadProvenance::new(None, true),
         direct: Some(DirectCounter::new(3, 1 << 20, 4096, 0, 0, 0).unwrap()),
     }
@@ -49,6 +51,8 @@ fn paired_provenance_gates_each_input_and_leaves_selected_reads_unchanged() {
         seqs: Vec::new(),
         n_reads_read: 0,
         n_bases_read: 0,
+        n_records_read: 0,
+        invalid_reads: InvalidReads::default(),
         read_provenance: ReadProvenance::new(None, true),
         direct: None,
     };
@@ -625,6 +629,8 @@ fn paired_selection_matches_legacy_at_cap_and_both_uneven_eof_directions() {
             seqs: Vec::new(),
             n_reads_read: 0,
             n_bases_read: 0,
+            n_records_read: 0,
+            invalid_reads: InvalidReads::default(),
             read_provenance: ReadProvenance::new(None, true),
             direct: None,
         };
@@ -694,7 +700,29 @@ fn direct_gzip_members_and_parse_errors_preserve_selection_and_bounds() {
         )
         .is_err()
     );
-    for bad in ["@x\nACX\n+\nIII\n", "@x\nAC\n+\nI\n", "@x\nAC\n+\n"] {
+    // A non-ACGTN read is skipped and counted, not counted as kmers (#214);
+    // the run fails afterward only when too many reads are skipped.
+    let mut skipped = state();
+    read_fastq(
+        Cursor::new("@x\nACX\n+\nIII\n@y\nACGT\n+\nIIII\n"),
+        &mut skipped,
+        0,
+        1,
+        "bad",
+        &ProgressBar::hidden(),
+    )
+    .unwrap();
+    assert_eq!(skipped.n_reads_read, 1);
+    assert_eq!(skipped.n_records_read, 2);
+    assert_eq!(skipped.invalid_reads.n_reads, 1);
+    assert_eq!(
+        skipped.invalid_reads.counts(),
+        BTreeMap::from([("X".to_string(), 1)])
+    );
+    assert_eq!(skipped.direct.as_ref().unwrap().valid_bases, 4);
+    assert!(skipped.invalid_reads.report(1, 0.5).is_ok());
+    assert!(skipped.invalid_reads.report(1, 0.49).is_err());
+    for bad in ["@x\nAC\n+\nI\n", "@x\nAC\n+\n"] {
         assert!(
             read_fastq(
                 Cursor::new(bad),

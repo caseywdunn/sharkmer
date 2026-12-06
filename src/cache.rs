@@ -256,6 +256,9 @@ impl CacheConfig {
 }
 
 /// Preserve cache selection/normalization while bounding exact-run records.
+/// Every record is written, but only reads the counter accepts (uppercase
+/// ACGTN, #214) count toward `max_reads` and the returned read total, so a
+/// partial cache holds as many usable reads as a run will select.
 fn write_cache_records<R: BufRead, W: Write>(
     reader: R,
     output: &mut W,
@@ -265,14 +268,21 @@ fn write_cache_records<R: BufRead, W: Write>(
 ) -> Result<(u64, bool)> {
     if let Some((limit, budget)) = resources {
         let mut records = crate::fastq::FastqReader::new(reader, limit, Arc::clone(budget))?;
-        let mut n_reads = 0;
+        let (mut n_records, mut n_reads) = (0u64, 0u64);
         let complete = loop {
-            if !records.next(url, n_reads)? {
+            if !records.next(url, n_records)? {
                 break true;
             }
-            for field in records.fields() {
+            let fields = records.fields();
+            for field in fields {
                 output.write_all(field)?;
                 output.write_all(b"\n")?;
+            }
+            n_records = n_records
+                .checked_add(1)
+                .context("Cache record count overflow")?;
+            if !crate::fastq::is_acgtn(fields[1]) {
+                continue;
             }
             n_reads = n_reads
                 .checked_add(1)
@@ -285,7 +295,7 @@ fn write_cache_records<R: BufRead, W: Write>(
     }
     let mut reader = reader;
     let mut header = Vec::new();
-    let mut n_reads: u64 = 0;
+    let (mut n_records, mut n_reads) = (0u64, 0u64);
     let mut complete = false;
 
     loop {
@@ -304,15 +314,21 @@ fn write_cache_records<R: BufRead, W: Write>(
         let mut lines = (&mut reader).lines();
         let sequence = lines
             .next()
-            .ok_or_else(|| anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_reads + 1, url))?
+            .ok_or_else(|| {
+                anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_records + 1, url)
+            })?
             .with_context(|| format!("Failed reading FASTQ from {}", url))?;
         let separator = lines
             .next()
-            .ok_or_else(|| anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_reads + 1, url))?
+            .ok_or_else(|| {
+                anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_records + 1, url)
+            })?
             .with_context(|| format!("Failed reading FASTQ from {}", url))?;
         let quality = lines
             .next()
-            .ok_or_else(|| anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_reads + 1, url))?
+            .ok_or_else(|| {
+                anyhow::anyhow!("Truncated FASTQ at record {} in {}", n_records + 1, url)
+            })?
             .with_context(|| format!("Failed reading FASTQ from {}", url))?;
 
         // Write the 4 lines to the cache file
@@ -322,6 +338,10 @@ fn write_cache_records<R: BufRead, W: Write>(
         writeln!(output, "{}", separator)?;
         writeln!(output, "{}", quality)?;
 
+        n_records += 1;
+        if !crate::fastq::is_acgtn(sequence.as_bytes()) {
+            continue;
+        }
         n_reads += 1;
 
         if max_reads > 0 && n_reads >= max_reads {

@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-05
+
+### Changed
+
+- Reads with characters other than uppercase ACGTN are skipped instead of
+  ending the run ([#214](https://github.com/caseywdunn/sharkmer/issues/214)).
+  One read with an IUPAC code (as in SRR8591194, 2 of 2,916,825 reads)
+  previously discarded the whole run. Skipped reads are never altered, add no
+  kmers, and do not count toward `n_reads_read` or `--max-reads`; mates of a
+  skipped read are kept. Stats report `n_reads_skipped_invalid` and
+  `invalid_character_counts`, and one warning is printed per run. The new
+  `--max-invalid-fraction` (default 0.01) fails the run when a larger fraction
+  of reads is skipped. Lowercase bases remain invalid. Read caches written with
+  `--max-reads` now count only accepted reads toward the limit. Output is
+  unchanged for inputs without such characters.
+
+### Fixed
+
+- PCR no longer slows to hours when counting spills to disk
+  ([#212](https://github.com/caseywdunn/sharkmer/issues/212)). Before PCR,
+  sharkmer copies the k-mers with count >= `--min-kmer-count` from the spilled
+  store into one in-memory table sized within the count-table allowance; most
+  spilled k-mers are singletons, so the copy is much smaller than the store.
+  Each lookup previously searched checksummed disk pages behind one lock shared
+  by all targets. On 8M reads of a mouse genome (SRR067604, default 12G
+  budget) PCR took 95 s instead of 12,960 s. Counts and products are
+  unchanged; if the copy does not fit, PCR reads the disk store as before.
+  `stats.yaml` reports the copy as `pcr_count_table`.
+
 ## [4.1.0] - 2026-12-03
 
 ### Added
