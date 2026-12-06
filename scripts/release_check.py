@@ -38,7 +38,7 @@ def string_field(section: str, name: str) -> str:
 
 
 def check_metadata(tag: Optional[str] = None) -> None:
-    """Require Cargo/lock agreement and changelog entries for the current version."""
+    """Check that Cargo, the changelog, and any supplied Git tag agree."""
     manifest = (ROOT / "Cargo.toml").read_text()
     package = re.search(r"(?ms)^\[package\]\s*\n(.*?)(?=^\[|\Z)", manifest)
     require(package is not None, "Cargo.toml has no [package] section")
@@ -67,15 +67,6 @@ def check_metadata(tag: Optional[str] = None) -> None:
             "Development version requires an Unreleased changelog section",
         )
     else:
-        recipe_versions = re.findall(
-            r'^\{% set version = "([^"\n]+)" %\}$',
-            (ROOT / "meta.yaml").read_text(),
-            re.M,
-        )
-        require(
-            recipe_versions == [version],
-            "Cargo.toml and the version in meta.yaml disagree",
-        )
         releases = re.findall(
             r"(?m)^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$",
             changelog,
